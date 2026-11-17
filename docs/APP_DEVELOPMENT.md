@@ -141,9 +141,13 @@ python3 tools/vux_tool.py run-app VUX9K/APPS/HELLO.BIN
 applications and Boot Manager were in slots between the partition table and the first
 partition: the same steps, with `python3 tools/vux_tool.py mkdir VUX9K/APPS` before the first
 `put`. This release ignores the slots and leaves them as they are; the first partition must be
-FAT32 (v0.2.x took exFAT and FAT16 too: format it as above). v0.2.x's applications don't run:
-they ran from the block RAM, and their slot images are v3 files, which `run` refuses ("not a
-VUX9 v4 file"). Rebuild them for the PSRAM (section 3).
+FAT32 (v0.2.x took exFAT and FAT16 too: format it as above). v0.2.x wrote its slots to fixed
+sectors, LBA 64-703, whatever the partition table said: on a card whose first partition starts
+below LBA 2048 (LBA 63, as some formatters make it) they overwrote the partition's FSInfo, its
+backup boot sector and the start of its FAT (Linux then says `Invalid FSINFO signature:
+0x56555839`, "VUX9"). Format such a card again before the upgrade. v0.2.x's applications
+don't run: they ran from the block RAM, and their slot images are v3 files, which `run`
+refuses ("not a VUX9 v4 file"). Rebuild them for the PSRAM (section 3).
 
 ## 3. Building an application
 
