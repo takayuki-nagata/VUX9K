@@ -530,7 +530,8 @@ def test_python_from_its_shells_block(linux):
         while units(free):
             free = h.sleeper()
         free = h.kill(h.sleepers[-1], f"sleeper {len(h.sleepers)}")
-        unmovable = h.types("the state").get("Unmovable", [])
+        state = h.types("the state")
+        unmovable = state.get("Unmovable", [])
         if len(unmovable) <= BUSYBOX_ORDER:
             h.fail("no Unmovable line in /proc/pagetypeinfo")
         if unmovable[BUSYBOX_ORDER] or units(free) != 1:
@@ -542,16 +543,23 @@ def test_python_from_its_shells_block(linux):
         LAUNCHER[h.key] = (
             f"{len(h.mpys)} MPYs and {held} + {len(h.sleepers) - held} sleepers holding blocks (sleeper"
             f" {len(h.sleepers) + 1}'s exec split order {order}, killed), free before {free}, unmovable {unmovable},"
-            f" the launcher saw {saw}"
+            f" reclaimable {state.get('Reclaimable', [])}, the launcher saw {saw}"
         )
         if linux_checks.PYTHON_KEPT in out:
             h.fail(
                 f"the launcher's look still found a free block of order {order} (caches kept), saw {saw}: {out[-1500:]}"
             )
-        assert saw and sum(saw[order:]) == 0, out[-1500:]
-        assert linux_checks.PYTHON_DROPPED in out, out[-1500:]
-        assert "42" in [o.strip() for o in out.splitlines()], out[-1500:]
-        assert "status=0" in out, out[-1500:]
+        ran = (
+            saw
+            and sum(saw[order:]) == 0
+            and linux_checks.PYTHON_DROPPED in out
+            and "42" in [o.strip() for o in out.splitlines()]
+            and "status=0" in out
+        )
+        if not ran:
+            # Where the free blocks are by migratetype now, for the history
+            h.types("after the launcher")
+            h.fail(f"MPY did not run from the shell's block, the launcher saw {saw}: {out[-1500:]}")
         assert not any(e in console for e in NO_BLOCK_SHOWN), console[-3000:]
     finally:
         h.kill_all()
