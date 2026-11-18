@@ -17,13 +17,18 @@
 //! fat_host IMAGE free              the free clusters, counted in the FAT
 //! fat_host IMAGE install V4FILE    install V4FILE as \VUX9K\STAGE2.BIN (.OLD keeps the old)
 //! fat_host IMAGE boot              which second stage would start, and its version
+//! fat_host IMAGE check [-n]        check the volume (fat::check), repair what it repairs
+//!                                  (not with -n): the findings, then clean, repaired N
+//!                                  (clusters freed) or problems
 //! ```
 
 use std::io::Write;
 use std::process::ExitCode;
 
+use fw_common::fat::check::{self, Outcome};
 use fw_common::fat::stage2::{install, select_boot, Which, Window};
 use fw_common::fat::{BlockDevice, Volume, SECTOR};
+use fw_common::fmt::Sink;
 use fw_common::map::{XMEM_BASE, XMEM_BYTES};
 
 struct FileDisk(Vec<u8>);
@@ -56,13 +61,46 @@ const PSRAM: Window = Window {
     len: XMEM_BYTES as u32,
 };
 
+struct Line(String);
+
+impl Sink for Line {
+    fn put(&mut self, b: u8) {
+        self.0.push(b as char);
+    }
+}
+
+/// `check [-n]`: before the mount, which the check does itself.
+fn check_image(image: &str, data: Vec<u8>, repair: bool) -> Result<(), String> {
+    // The Linux checker's sizes: 8 KB reads, a 64 KB bitmap
+    let (mut chunk, mut bitmap) = (vec![0u8; 8192], vec![0u8; 65536]);
+    let (report, dev) = check::run(FileDisk(data), repair, &mut chunk, &mut bitmap, &mut |f| {
+        let mut line = Line(String::new());
+        f.put(&mut line);
+        println!("{}", line.0);
+    });
+    match report.outcome {
+        Outcome::Clean => println!("clean"),
+        Outcome::Repaired => println!("repaired {}", report.freed),
+        Outcome::Problems => println!("problems"),
+        Outcome::Error(e) => return Err(format!("check: {e:?}")),
+    }
+    if let (true, Some(dev)) = (repair, dev) {
+        std::fs::write(image, &dev.0).map_err(|e| format!("{image}: {e}"))?;
+    }
+    Ok(())
+}
+
 fn run(args: &[String]) -> Result<(), String> {
     let [image, cmd, rest @ ..] = args else {
         return Err(
-            "usage: fat_host IMAGE ls|cat|rm|put|mkdir|rmdir|mv|free|install|boot [ARG...]".into(),
+            "usage: fat_host IMAGE ls|cat|rm|put|mkdir|rmdir|mv|free|install|boot|check [ARG...]"
+                .into(),
         );
     };
     let data = std::fs::read(image).map_err(|e| format!("{image}: {e}"))?;
+    if cmd == "check" {
+        return check_image(image, data, rest.first().map(String::as_str) != Some("-n"));
+    }
     let mut vol = Volume::mount(FileDisk(data)).map_err(|e| format!("mount: {e:?}"))?;
     let arg = rest.first().map(String::as_str).unwrap_or("");
     let arg2 = rest.get(1).map(String::as_str).unwrap_or("");

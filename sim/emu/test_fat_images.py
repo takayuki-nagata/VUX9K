@@ -12,7 +12,8 @@ test rebuilds them and checks they are what the tools make today (they are byte-
 reproducible: fixed volume ID, SOURCE_DATE_EPOCH, file times), that fsck.fat finds nothing
 wrong with them, that mtools reads vux_tool's files back, and that they stay clean after
 fw_common writes to them (the `fat_host` example: install, remove, mkdir, rmdir, move, and
-its free-cluster count against fsck.fat's).
+its free-cluster count against fsck.fat's). fw_common's check (`fat_host check`) must agree
+with fsck.fat on them and on broken copies, and leave what it repairs clean for fsck.fat.
 VUX9_VECTORS_UPDATE=1 rewrites them.
 
 The checks with dosfstools and mtools are skipped without them, and fail instead when
@@ -99,11 +100,10 @@ def run_tool(*cmd, **kw):
     return subprocess.run(cmd, env=TOOL_ENV, capture_output=True, timeout=60, **kw)
 
 
-def fsck(path, tmp_dir, fsinfo_unknown=False):
-    """fsck.fat -n on the partition of card image `path`: nothing but its banner, the
-    small-FAT32 warning and the summary; with fsinfo_unknown, also its note that FSInfo's
-    free count is unknown (fw_common sets it so instead of keeping it right). Returns the
-    free clusters by the summary."""
+def fsck_run(path, tmp_dir, fsinfo_unknown=False):
+    """fsck.fat -n on the partition of card image `path`: its result, its lines, and those
+    other than its banner, the small-FAT32 warning and the summary (with fsinfo_unknown,
+    also its note that FSInfo's free count is unknown)."""
     part = os.path.join(tmp_dir, "partition.img")
     with open(path, "rb") as f, open(part, "wb") as out:
         f.seek(PART_LBA * SECTOR)
@@ -116,6 +116,15 @@ def fsck(path, tmp_dir, fsinfo_unknown=False):
     if fsinfo_unknown:
         expected += ("Free cluster summary uninitialized",)
     extra = [ln for ln in out if ln.strip() and not ln.startswith(expected) and not ln.startswith(part + ":")]
+    return r, out, extra
+
+
+def fsck(path, tmp_dir, fsinfo_unknown=False):
+    """fsck.fat -n on the partition of card image `path`: nothing but its banner, the
+    small-FAT32 warning and the summary; with fsinfo_unknown, also its note that FSInfo's
+    free count is unknown (fw_common sets it so instead of keeping it right). Returns the
+    free clusters by the summary."""
+    r, out, extra = fsck_run(path, tmp_dir, fsinfo_unknown)
     assert r.returncode == 0 and not extra, "\n".join(out)
     m = re.search(r"(\d+)/(\d+) clusters$", r.stdout, re.M)
     assert m, "\n".join(out)
@@ -402,12 +411,13 @@ def test_mkfat_cli(tmp_path):
 
 @pytest.fixture(scope="module")
 def fat_host():
-    """The fat_host example (fw_common::fat with fat-full, on an image file), built."""
+    """The fat_host example (fw_common::fat with fat-full and fat-check, on an image file),
+    built."""
     host = subprocess.run(["rustc", "-vV"], capture_output=True, text=True, check=True).stdout
     triple = next(ln.split()[1] for ln in host.splitlines() if ln.startswith("host:"))
     fw = os.path.join(REPO_ROOT, "firmware")
     subprocess.run(
-        ["cargo", "build", "-q", "-p", "fw_common", "--example", "fat_host", "--features", "fat-full",
+        ["cargo", "build", "-q", "-p", "fw_common", "--example", "fat_host", "--features", "fat-full,fat-check",
          "--target", triple],
         cwd=fw, check=True, timeout=600,
     )  # fmt: skip
@@ -531,3 +541,110 @@ def test_fw_common_directory_changes_pass_fsck(name, tmp_path, fat_host):
     step("rmdir", "TEST/SUB/")
     step("rmdir", "TEST")
     assert "TEST" not in ls(fat_host, path, "")
+
+
+# ----- fw_common's check against fsck.fat ----------------------------------------
+
+
+class Volume:
+    """The FAT32 volume of a card image (bytearray), read from its BPB."""
+
+    def __init__(self, img):
+        self.img = img
+        b = PART_LBA * SECTOR
+        (reserved,) = struct.unpack_from("<H", img, b + 14)
+        self.fats = img[b + 16]
+        (self.fat_sectors,) = struct.unpack_from("<I", img, b + 36)
+        self.fat = b + reserved * SECTOR
+        self.data = self.fat + self.fats * self.fat_sectors * SECTOR
+
+    def entry(self, c):
+        return struct.unpack_from("<I", self.img, self.fat + 4 * c)[0] & 0x0FFFFFFF
+
+    def set(self, c, value):
+        """Cluster c's entry in every FAT copy."""
+        for copy in range(self.fats):
+            struct.pack_into("<I", self.img, self.fat + copy * self.fat_sectors * SECTOR + 4 * c, value)
+
+    def free_cluster(self):
+        return next(c for c in range(2, self.fat_sectors * 128) if self.entry(c) == 0)
+
+    def dir_entry(self, name):
+        """Byte offset of the entry named `name` (11 bytes, 8.3) in the data area."""
+        return next(
+            at
+            for at in range(self.data, len(self.img), 32)
+            if self.img[at : at + 11] == name and not self.img[at + 11] & 0x08
+        )
+
+    def chain(self, name):
+        at = self.dir_entry(name)
+        c = struct.unpack_from("<H", self.img, at + 20)[0] << 16 | struct.unpack_from("<H", self.img, at + 26)[0]
+        out = [c]
+        while self.entry(out[-1]) < 0x0FFFFFF8:
+            out.append(self.entry(out[-1]))
+        return out
+
+
+def lost_cluster(v):
+    v.set(v.free_cluster(), 0x0FFFFFFF)
+
+
+def cross_link(v):
+    # B.BIN's second cluster becomes FRAG.BIN's last (lost, its own)
+    v.set(v.chain(b"B       BIN")[0], v.chain(b"FRAG    BIN")[-1])
+
+
+def long_chain(v):
+    struct.pack_into("<I", v.img, v.dir_entry(b"FRAG    BIN") + 28, 512)
+
+
+BROKEN = {"lost cluster": lost_cluster, "cross-link": cross_link, "long chain": long_chain}
+
+
+def check_verdict(binary, path, *flags):
+    """fat_host check's last line: clean, repaired N or problems."""
+    return fat_host_run(binary, path, "check", *flags).decode().splitlines()[-1]
+
+
+@needs_tools
+@pytest.mark.parametrize("case", [*sorted(IMAGES), *BROKEN])
+def test_check_agrees_with_fsck(case, tmp_path, fat_host):
+    """fat_host check -n and fsck.fat -n call the same images clean: every fixture, and
+    copies of mkfs_s1 with one thing broken (which fsck.fat must not call clean either)."""
+    path = write_fixture(case if case in IMAGES else "mkfs_s1", tmp_path)
+    if case in BROKEN:
+        with open(path, "rb") as f:
+            v = Volume(bytearray(f.read()))
+        BROKEN[case](v)
+        with open(path, "wb") as f:
+            f.write(v.img)
+    r, out, extra = fsck_run(path, str(tmp_path))
+    fsck_clean = r.returncode == 0 and not extra
+    assert fsck_clean == (case in IMAGES), "\n".join(out)
+    verdict = check_verdict(fat_host, path, "-n")
+    assert (verdict == "clean") == fsck_clean, "\n".join(out)
+    if case in BROKEN:
+        assert verdict == "problems"
+
+
+@needs_tools
+@pytest.mark.parametrize("name", ["mkfs_s1", "mkfs_s8_1fat"])
+def test_check_repairs_what_fsck_accepts(name, tmp_path, fat_host):
+    """Lost clusters and the dirty bit (Linux's vfat sets it in the boot sector only, so
+    fsck.fat also sees it differ from the backup): fat_host check frees the clusters, puts
+    FSInfo's free count right and clears the bit, and fsck.fat finds nothing left."""
+    path = write_fixture(name, tmp_path)
+    with open(path, "rb") as f:
+        v = Volume(bytearray(f.read()))
+    lost_cluster(v)
+    lost_cluster(v)
+    v.img[PART_LBA * SECTOR + 0x41] |= 1
+    with open(path, "wb") as f:
+        f.write(v.img)
+    r, out, _ = fsck_run(path, str(tmp_path))
+    assert any(ln.startswith("Dirty bit is set") for ln in out), "\n".join(out)
+    assert check_verdict(fat_host, path) == "repaired 2"
+    free = fsck(path, str(tmp_path))
+    assert fat_host_run(fat_host, path, "free") == f"{free}\n".encode()
+    assert check_verdict(fat_host, path, "-n") == "clean"

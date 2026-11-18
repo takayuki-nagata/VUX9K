@@ -25,4 +25,4 @@ fat-check = []
 # fw_common::fat on an image file (sim/emu/test_fat_images.py)
 [[example]]
 name = "fat_host"
-required-features = ["fat-full"]
+required-features = ["fat-full", "fat-check"]

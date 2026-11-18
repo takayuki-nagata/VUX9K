@@ -164,7 +164,9 @@ binaries land in the single shared `firmware/target/riscv32im-unknown-none-elf/`
   fw_common's writes (install, remove, mkdir, rmdir, move) on every image through the
   `fat_host` example and runs `fsck.fat` after each, comparing its free-cluster count with
   `free_clusters`; its only note allowed then is FSInfo's free count being unknown, which is
-  what fw_common sets. mtools before 4.0.49 (CI's Ubuntu 22.04 has 4.0.32) takes a FAT32
+  what fw_common sets. `fat_host check [-n]` (`fat::check`) must give fsck.fat's clean/not
+  clean on every image and on broken copies, and leave lost clusters and the dirty bit it
+  repairs clean for fsck.fat. mtools before 4.0.49 (CI's Ubuntu 22.04 has 4.0.32) takes a FAT32
   volume of fewer than 65525 clusters, as these images are, for FAT16 and fails on it:
   there the small images get fsck.fat and fat_host only, mtools checks a full-size
   vux_tool image, and rebuilding the `mkfs_*` images is skipped (it needs the mtools they
