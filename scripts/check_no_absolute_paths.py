@@ -9,9 +9,11 @@ import re
 import subprocess
 import sys
 
+# The Linux login user's home on the board's card (/mnt/sd/home/dev) is a path of the guest, not of a
+# machine: only a match right after /mnt/sd is let through
 FORBIDDEN_PATTERNS = [
-    (re.compile(r"/(home|var/home|Users)/[a-zA-Z0-9_\-]+"), "User home directory path"),
-    (re.compile(r"/(root|tmp)/[a-zA-Z0-9_\-]+"), "System root/tmp absolute path"),
+    (re.compile(r"(?<!/mnt/sd)/(home|var/home|Users)/[a-zA-Z0-9_\-]+"), "User home directory path"),
+    (re.compile(r"(?<!/mnt/sd)/(root|tmp)/[a-zA-Z0-9_\-]+"), "System root/tmp absolute path"),
     (re.compile(r"(?<![A-Za-z0-9_])[A-Za-z]:[\\/][a-zA-Z0-9_\-]+"), "Windows absolute path"),
 ]
 
