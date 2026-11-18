@@ -1,0 +1,8 @@
+config BR2_PACKAGE_VUX9K_VUXCTL
+	bool "vux9k-vuxctl"
+	depends on BR2_PACKAGE_BUSYBOX
+	help
+	  The login user's way to root (linux_workspace/userland/vuxctl/):
+	  a small setuid-root program for reboot, halt and poweroff,
+	  a root shell or command (root), dropping the page cache and
+	  restarting sysmon. busybox loses its setuid bit with it.

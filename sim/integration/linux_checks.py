@@ -43,6 +43,11 @@ BOOT_LINES = (
 # MANIFEST.json git_describe), read with busybox's cat; os_release parses it
 OS_RELEASE = "cat /etc/os-release"
 HOSTNAME = "vux9k"
+# The setuid helper (linux_workspace/userland/vuxctl/) and its usage's first words; SYSMON_START
+# stops every sysmon and starts one as root, as init does (vuxctl sysmon [ARGS])
+VUXCTL = "vuxctl"
+VUXCTL_USAGE = "usage: vuxctl drop "
+SYSMON_START = f"{VUXCTL} sysmon"
 # command -> what its output must contain: the shell and the card (BASE_COMMANDS), then the
 # LEDs and sysmon (LED_COMMANDS), which sim/emu/test_linux.py runs with its own tests between
 BASE_COMMANDS = {
@@ -70,6 +75,8 @@ BASE_COMMANDS = {
     # prompt's directory stays /
     "echo $HOME $EDITOR $TERM": ("/mnt/sd vi vt100",),
     "memprobe": ("memprobe: MemFree ", "), allocated"),
+    # The setuid helper (linux_workspace/userland/vuxctl/): its usage without arguments
+    VUXCTL: (VUXCTL_USAGE,),
     "ls /mnt/sd/VUX9K": ("LINUX", "STAGE2.BIN"),
     "/mnt/sd/VUX9K/LINUX/BIN/memprobe": ("memprobe: MemFree ", "), allocated"),
     # A write to the card, read back by another command (the first's echo holds its text)
@@ -432,8 +439,9 @@ CARD_CLEANUP = (
 # kernel's report on the console); the card is unmounted when its output lacks CARD_MOUNTED
 MOUNTS_PROBE = "exec 3</proc/mounts;while read l <&3;do echo $l;done;exec 3<&-"
 CARD_MOUNTED = " /mnt/sd "
-# reboot (busybox's applet signals init, linux_workspace/userland/init/): init's lines as it stops
-# every process, syncs and unmounts the card, the kernel's as upstream's syscon-reboot
+# reboot (vuxctl's link, linux_workspace/userland/vuxctl/, signals init,
+# linux_workspace/userland/init/): init's lines as it stops every process, syncs and unmounts
+# the card, the kernel's as upstream's syscon-reboot
 # soft-resets the SoC (linux_workspace/dts/vux9k.dts), then the first stage's banner and the
 # second stage's, which the first boots from the card (the stages' versions are the tests')
 REBOOT_COMMAND = "reboot"

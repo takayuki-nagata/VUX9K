@@ -148,8 +148,8 @@ MPY_DIRECT_PROBE = 'MPY -c "print(1 + 1)"'
 # answer, the exit status (128 + SIGSEGV's 11 when the exec failed)
 PYTHON_NO_LOOK = f'{linux_checks.PYTHON_DEBUG} python -c "print(6 * 7)"; echo status=$?'
 STATUS_SEGV = "status=139"
-# A shell's write to drop_caches, the launcher's own
-DROP_CACHES = "echo 3 >/proc/sys/vm/drop_caches"
+# The launcher's own drop of the caches (through the setuid helper vuxctl, a small exec)
+DROP_CACHES = "vuxctl drop 3"
 # What MPY's exec without a block shows on the console (docs/agents/linux.md, "MicroPython"):
 # the kernel's dumps, nommu's and binfmt_flat's lines, the shell's name of the signal
 NO_BLOCK_SHOWN = ("page allocation failure", "Allocation of length", "Unable to allocate RAM", "SEGV")
@@ -795,8 +795,11 @@ def test_sysmon(linux):
     assert soc.leds & BAR == 0, hex(soc.leds)
     soc.run(ms(6000))
     assert linux_checks.pids(command(linux, "ps"), linux_checks.SYSMON) == []
-    # One again from the shell, for the tests after this one: its reclaim of the page cache
-    background(linux, linux_checks.SYSMON)
+    # One again, as root (vuxctl), for the tests after this one: its reclaim of the page cache
+    mark = len(soc.uart_received())
+    command(linux, linux_checks.SYSMON_START)
+    wait_console(linux, "sysmon: mode cpu", mark)
+    sysmon_pid(linux)
 
 
 def test_page_cache_reclaim(linux):
@@ -832,14 +835,14 @@ def test_page_cache_reclaim(linux):
         assert sum(linux_checks.parse_buddyinfo(buddyinfo)[BUSYBOX_ORDER:]) == 0, f"{seen}: {buddyinfo}"
         # No reclaim: nothing comes back
         mark = len(soc.uart_received())
-        background(linux, f"sysmon -r 0 -v -n {2 * RECLAIM_EVERY}")
+        command(linux, f"{linux_checks.SYSMON_START} -r 0 -v -n {2 * RECLAIM_EVERY}")
         wait_console(linux, "sysmon: stopped", mark)
         without = free_large(linux)
         RECLAIM[linux.how] = seen = f"{seen}; free blocks after sysmon -r 0 {without}"
         assert without == 0, seen
         # The reclaim: a drop at its first look, and a block back
         mark = len(soc.uart_received())
-        background(linux, f"sysmon -v -n {2 * RECLAIM_EVERY}")
+        command(linux, f"{linux_checks.SYSMON_START} -v -n {2 * RECLAIM_EVERY}")
         dropped = wait_console(linux, "sysmon: dropped the page cache", mark)
         wait_console(linux, "sysmon: stopped", mark)
         after = free_large(linux)
@@ -848,8 +851,8 @@ def test_page_cache_reclaim(linux):
     finally:
         if holders:
             command(linux, "kill " + " ".join(str(p) for p in holders))
-        # In place of init's
-        background(linux, linux_checks.SYSMON)
+        # In place of init's, as root (vuxctl)
+        command(linux, linux_checks.SYSMON_START)
     console = soc.uart_received().decode(errors="replace")
     lines = [ln for ln in console.splitlines() if "): drop_caches: " in ln]
     assert len(lines) == 1 and DROP_CACHES_QUIET in lines[0] and f"{linux_checks.SYSMON} (" in lines[0], lines

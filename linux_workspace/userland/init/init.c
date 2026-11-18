@@ -18,11 +18,11 @@
 //     dies within a minute (up to RESTART_MAX_S), not when it was stopped (`kill <pid>`: it
 //     ends with status 0); a missing SYSMON is skipped;
 //   - reaping every orphan the kernel hands to it;
-//   - SIGTERM (reboot), SIGUSR1 (halt) and SIGUSR2 (poweroff), which busybox's reboot, halt and
-//     poweroff send to process 1: every process sent SIGTERM, then SIGKILL (a shell in /mnt/sd
-//     or a program from the card keeps it busy) and their ends waited for, sync, the card
-//     unmounted (or remounted read-only if that fails), the console drained, then the reboot
-//     system call.
+//   - SIGTERM (reboot), SIGUSR1 (halt) and SIGUSR2 (poweroff), which reboot, halt and poweroff
+//     (linux_workspace/userland/vuxctl/, as busybox's applets did) send to process 1: every
+//     process sent SIGTERM, then SIGKILL (a shell in /mnt/sd or a program from the card keeps
+//     it busy) and their ends waited for, sync, the card unmounted (or remounted read-only if
+//     that fails), the console drained, then the reboot system call.
 // Messages go to the console as "init: ..." lines. No stdio: see memprobe.
 
 #include <errno.h>

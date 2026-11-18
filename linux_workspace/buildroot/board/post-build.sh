@@ -9,7 +9,7 @@
 # builds.
 set -eu
 rm -f "$1/etc/inittab" "$1/etc/init.d/sdcard" "$1/usr/bin/memprobe"
-mkdir -p "$1/mnt/sd" "$1/run"
+mkdir -p "$1/mnt/sd" "$1/run" "$1/root"
 
 # The system's name and version (VUX9K_VERSION: the Makefile's linux-rootfs exports `git
 # describe`, as make linux-dist's MANIFEST.json has it in git_describe): /etc/os-release in
@@ -28,7 +28,7 @@ ln -sf ../usr/lib/os-release "$1/etc/os-release"
 cat > "$1/etc/motd" <<MOTD
 VUX9K Linux $VERSION (noMMU RV32IMA, 8 MB)
 The card is /mnt/sd, its programs in /mnt/sd/VUX9K/LINUX/BIN (vi, grep, awk, tar, ...)
-Try: python, ledctl, meminfo, reboot
+Try: python, ledctl, meminfo, root, reboot
 MOTD
 
 # The login shell's (-/bin/sh) profile: the card's programs (make linux-dist's VUX9K/LINUX/BIN/)

@@ -345,13 +345,13 @@ def launcher_on_the_host(
     tmp_path, buddyinfo: str, *args: str, debug: bool = False
 ) -> tuple[subprocess.CompletedProcess, bool]:
     """The launcher's logic run by the host's sh (not this hush) on a buddyinfo file, with a
-    fake MPY that prints its arguments and a file in drop_caches' place (PYTHON_DEBUG=1 in its
-    environment with debug): the run, and whether it wrote 3 there."""
+    fake MPY that prints its arguments and a fake vuxctl on the PATH whose `drop N` writes N to
+    a file in drop_caches' place (PYTHON_DEBUG=1 in its environment with debug): the run, and
+    whether it dropped 3."""
     with open(LAUNCHER) as f:
         text = f.read()
     paths = {
         "/proc/buddyinfo": tmp_path / "buddyinfo",
-        "/proc/sys/vm/drop_caches": tmp_path / "drop_caches",
         "/mnt/sd/VUX9K/LINUX/BIN/MPY": tmp_path / "MPY",
     }
     for real, fake in paths.items():
@@ -360,8 +360,12 @@ def launcher_on_the_host(
     (tmp_path / "buddyinfo").write_text(buddyinfo)
     (tmp_path / "MPY").write_text('#!/bin/sh\necho "MPY $#"\nfor a in "$@"; do echo "[$a]"; done\n')
     os.chmod(tmp_path / "MPY", 0o755)
+    assert "vuxctl drop 3" in text
+    (tmp_path / "vuxctl").write_text(f'#!/bin/sh\n[ "$1" = drop ] && echo "$2" >{tmp_path / "drop_caches"}\n')
+    os.chmod(tmp_path / "vuxctl", 0o755)
     (tmp_path / "python").write_text(text)
     env = {k: v for k, v in os.environ.items() if k != "PYTHON_DEBUG"}
+    env["PATH"] = f"{tmp_path}{os.pathsep}{env.get('PATH', '')}"
     if debug:
         name, value = linux_checks.PYTHON_DEBUG.split("=")
         env[name] = value
