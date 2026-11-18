@@ -42,7 +42,9 @@ stage's `linux` does (`fw_common::linux`). Index and the rules that apply everyw
   (vux_tool's mkfat) through the first stage, the second stage and its `linux`, and runs the
   board's test, `scripts/hw_linux.py` (`make test-hw-linux`, test-tiers.md), against the
   emulator's CLI with `make linux-dist`'s tree. It runs only with `VUX9K_LINUX_TEST=1`, which that
-  target sets, so `test-emu` (`pytest sim/emu`, CI) skips it even where an Image exists. None of
+  target sets, so `test-emu` (`pytest sim/emu`, CI) skips it even where an Image exists. The
+  target also sets `VUX9K_REQUIRE_FAT_TOOLS=1` (as `make test-fat`): without dosfstools and mtools
+  it fails, where a plain pytest skips the fsck.fat checks visibly (`have_fsck`). None of
   these targets is in `test-sim` or `test-slow`. The first buildroot run takes ~40 min on a 2-vCPU
   machine, a kernel rebuild ~6 min.
 - `make linux-dist` (`scripts/make_linux_dist.py`) puts the kernel as it goes on the card into
@@ -234,7 +236,10 @@ small, and prefer an upstream driver and binding where one fits (the UART is ups
   `linux_checks.CARD_CHECK*` (`test_linux_checks.py` holds them to init.c and fatcheck's exit
   statuses); `test_linux.py`'s `test_card_check_of_a_dirty_bit` (only the bit set: clean, the
   bit cleared), `test_card_check_after_a_cut` (the image of a running SoC's card taken at the
-  first write of a `dd; sync`: clean or repaired) and `test_card_check_of_a_cross_link`
+  first write command of a `dd; sync`: clean or repaired, whichever that image is, printed),
+  `test_card_check_of_lost_clusters` (a chain of the volume's last clusters in every FAT copy
+  that no entry reaches: repaired, the entries free, fsck.fat clean after an umount) and
+  `test_card_check_of_a_cross_link`
   (problems, the boot goes on, the card read-write, the bit still set after an umount, for the
   next boot to check again); `hw_linux.py`'s cut step on the board (a bitstream load with the
   card mounted; `[TIME] card check ...` is the check's time) and on the emulator (the mounted

@@ -1123,7 +1123,7 @@ def test_card_after_linux(linux, tmp_path):
     image = linux.soc.sd_image()
     path = tmp_path / "card.img"
     path.write_bytes(image)
-    if shutil.which("fsck.fat"):
+    if have_fsck():
         test_fat_images.fsck(str(path), str(tmp_path))
     # vi's file (test_vi) as its last session left it: LF lines, no CR
     vi_text = linux_checks.VI_SESSIONS[-1].text.encode()
@@ -1391,13 +1391,26 @@ def card_written_and_unmounted(linux: Booted) -> bytes:
     return linux.soc.sd_image()
 
 
-def fsck_clean(image: bytes, tmp_path, fsinfo_unknown: bool = False) -> None:
-    """fsck.fat finds nothing wrong on the card image (when the host has dosfstools, as CI's
-    job does: test_card_after_linux)."""
+def have_fsck() -> bool:
+    """Whether the host has fsck.fat (dosfstools, which CI's linux job installs). Without it a
+    run with VUX9K_REQUIRE_FAT_TOOLS=1 (make test-linux-emu, as test_fat_images' make test-fat)
+    fails."""
     if shutil.which("fsck.fat"):
-        path = tmp_path / "card.img"
-        path.write_bytes(image)
-        test_fat_images.fsck(str(path), str(tmp_path), fsinfo_unknown)
+        return True
+    if os.environ.get("VUX9K_REQUIRE_FAT_TOOLS") == "1":
+        pytest.fail("VUX9K_REQUIRE_FAT_TOOLS=1 but fsck.fat not found (dosfstools)")
+    return False
+
+
+def fsck_clean(image: bytes, tmp_path, fsinfo_unknown: bool = False) -> None:
+    """fsck.fat finds nothing wrong on the card image. Last in a test: without dosfstools the
+    test is skipped here (have_fsck), after the rest of it ran, rather than passed without
+    fsck.fat's verdict."""
+    if not have_fsck():
+        pytest.skip("fsck.fat not found (dosfstools): the card's state after the check unverified")
+    path = tmp_path / "card.img"
+    path.write_bytes(image)
+    test_fat_images.fsck(str(path), str(tmp_path), fsinfo_unknown)
 
 
 def test_card_check_of_a_dirty_bit(tmp_path):
@@ -1424,12 +1437,14 @@ WRITE_CMDS = (24, 25)
 
 
 def test_card_check_after_a_cut(tmp_path):
-    """A card cut off in the middle of a write, as a bitstream load or a power cut does: Linux
-    booted, a 256 KB file written and synced, and the card's image taken as soon as the card
-    has started on the sync's first write (vfat writes the file's data first, then its
-    directory entry, then the FAT: docs/agents/linux.md, "The SD card"). A fresh SoC with that
-    card: init checks it, fatcheck finds it clean or repairs it, the card is mounted read-write
-    and written, and after an umount its dirty bit is clear and fsck.fat finds it clean."""
+    """A card cut off at a write, as a bitstream load or a power cut does: Linux booted, a
+    256 KB file written and synced, and the card's image taken as soon as the card has started
+    on the sync's first write command, before that write is in the image. What vfat had written
+    to the card before it is not pinned down here, so the image may well be a clean volume with
+    the dirty bit set: fatcheck's outcome is printed and may be clean or repaired (a
+    deterministic repair is test_card_check_of_lost_clusters'). A fresh SoC with that card:
+    init checks it, the card is mounted read-write and written, and after an umount its dirty
+    bit is clear and fsck.fat finds it clean."""
     image, dtb = linux_files()
     linux = boot_direct(image, dtb, how="card check: before the cut")
     soc = linux.soc
@@ -1444,9 +1459,50 @@ def test_card_check_after_a_cut(tmp_path):
     assert fat32_dirty(cut), "the card is mounted: its dirty bit must be set"
     linux, checked = card_check_boot(cut, "card check: after a cut")
     assert checked[-1] in (linux_checks.CARD_CHECK_CLEAN, linux_checks.CARD_CHECK_REPAIRED), checked
+    print(f"card check after a cut: {checked[-2]}")
     sd = card_written_and_unmounted(linux)
     assert not fat32_dirty(sd), "the dirty bit is still set after the check and an umount"
     # fatcheck leaves FSInfo's next-free hint unknown; vfat's umount writes FSInfo again
+    fsck_clean(sd, tmp_path, fsinfo_unknown=True)
+
+
+# The lost chain's length in test_card_check_of_lost_clusters
+LOST_CHAIN = 3
+
+
+def test_card_check_of_lost_clusters(tmp_path):
+    """A card with a chain of LOST_CHAIN clusters allocated in every FAT copy that no
+    directory entry reaches (what a write cut off after its chain and before its entry leaves)
+    and the dirty bit set: fatcheck names the lost clusters and frees them, init says
+    repaired, the card is mounted read-write with the chain's entries free again on the card,
+    the shell starts, a write works, and after an umount the dirty bit is clear and fsck.fat
+    finds the card clean."""
+    image, dtb = linux_files()
+    v = test_fat_images.Volume(bytearray(with_dirty_bit(card(image, dtb))))
+    # The volume's last clusters: the boot's own writes (init's home on this card) take free
+    # clusters from the first on (fatcheck leaves FSInfo's next-free hint unknown), so these
+    # stay as fatcheck left them
+    boot = test_fat_images.PART_LBA * test_fat_images.SECTOR
+    small, large = v.img[boot + 19 : boot + 21], v.img[boot + 32 : boot + 36]
+    total = int.from_bytes(small, "little") or int.from_bytes(large, "little")
+    clusters = (total - (v.data - boot) // test_fat_images.SECTOR) // v.img[boot + 13]
+    lost = list(range(clusters + 2 - LOST_CHAIN, clusters + 2))
+    assert [v.entry(c) for c in lost] == [0] * LOST_CHAIN, lost
+    for c, after in zip(lost, [*lost[1:], 0x0FFFFFFF], strict=True):
+        v.set(c, after)
+    linux, checked = card_check_boot(bytes(v.img), "card check: lost clusters")
+    for c in lost:
+        assert f"{linux_checks.FATCHECK_PREFIX}lost cluster {c}" in checked, checked
+    repaired = f"{linux_checks.FATCHECK_PREFIX}repaired, lost clusters freed: {LOST_CHAIN},"
+    assert checked[-2].startswith(repaired), checked
+    assert checked[-2].endswith(", dirty bit cleared"), checked
+    assert checked[-1] == linux_checks.CARD_CHECK_REPAIRED, checked
+    checked_card = test_fat_images.Volume(bytearray(linux.soc.sd_image()))
+    assert [checked_card.entry(c) for c in lost] == [0] * LOST_CHAIN, lost
+    sd = card_written_and_unmounted(linux)
+    unmounted = test_fat_images.Volume(bytearray(sd))
+    assert [unmounted.entry(c) for c in lost] == [0] * LOST_CHAIN, lost
+    assert not fat32_dirty(sd), "the dirty bit is still set after the repair and an umount"
     fsck_clean(sd, tmp_path, fsinfo_unknown=True)
 
 

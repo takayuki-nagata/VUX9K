@@ -625,7 +625,7 @@ test-isa-emu: emu-py
 # in test-sim (make linux builds buildroot), CI's linux job runs it; also scripts/hw_linux.py,
 # the board's test, against the emulator's CLI (emu-py builds it) with make linux-dist's tree
 test-linux-emu: emu-py firmware linux-dist test-sysmon-host test-fatcheck-host
-	VUX9K_LINUX_TEST=1 $(PYTHON) -m pytest -s sim/emu/test_linux.py
+	VUX9K_LINUX_TEST=1 VUX9K_REQUIRE_FAT_TOOLS=1 $(PYTHON) -m pytest -s sim/emu/test_linux.py
 
 # sysmon's logic (linux_workspace/userland/sysmon/src/: its parsers, the bar, the loop on a fake
 # system) on the host; test-linux-emu runs it, as CI's linux job does
