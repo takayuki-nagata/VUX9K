@@ -261,14 +261,15 @@ def linux(request) -> Booted:
     return request.param(*linux_files())
 
 
-def command(linux: Booted, line: str) -> str:
-    """One command typed at the shell; what it prints up to the next prompt, its echo
-    included. Measured from the first byte sent."""
+def command(linux: Booted, line: str, prompt: str = linux_checks.PROMPT) -> str:
+    """One command typed at the shell; what it prints up to the next prompt (prompt: it shows
+    the working directory, so a cd changes it), its echo included. Measured from the first byte
+    sent."""
     soc = linux.soc
     start = len(soc.uart_received())
     meter = Meter(soc, MEASURED)
     send_paced(soc, line.encode() + b"\n")
-    out = wait_for(soc, PROMPT, timeout_cycles=COMMAND_CYCLES, start=start + len(line))
+    out = wait_for(soc, prompt.encode(), timeout_cycles=COMMAND_CYCLES, start=start + len(line))
     meter.done(f"{linux.how}: command: {line}")
     return out
 

@@ -21,9 +21,10 @@ import linux_checks  # noqa: E402
 MEMINFO = (
     linux_checks.MEM_PROBES[0]
     + "\r\nMemTotal: 7960 kB\r\nMemFree: 3912 kB\r\nMemAvailable: 3700 kB\r\nBuffers: 0 kB\r\n"
-    + "HugePages_Total: 0\r\nVmallocTotal: 0 kB\r\n/ # "
+    + "HugePages_Total: 0\r\nVmallocTotal: 0 kB\r\n"
+    + linux_checks.PROMPT
 )
-BUDDYINFO = linux_checks.MEM_PROBES[1] + "\r\nNode 0, zone Normal 3 1 2 0 4 1 1 0 1 0 0\r\n/ # "
+BUDDYINFO = linux_checks.MEM_PROBES[1] + "\r\nNode 0, zone Normal 3 1 2 0 4 1 1 0 1 0 0\r\n" + linux_checks.PROMPT
 
 
 def test_meminfo_skips_echo_and_lines_without_kb():
@@ -46,7 +47,8 @@ def test_pagetypeinfo_per_migratetype():
         + "Node 0, zone Normal, type Movable 0 0 0 0 0 0 4 0 0 0 >100000\r\n"
         + "Node 0, zone DMA, type Movable 1 0 0 0 0 0 1 0 0 0 0\r\n"
         + "\r\nNumber of blocks type Unmovable Movable Reclaimable HighAtomic Isolate\r\n"
-        + "Node 0, zone Normal 9 6 0 0 0\r\n/ # "
+        + "Node 0, zone Normal 9 6 0 0 0\r\n"
+        + linux_checks.PROMPT
     )
     assert linux_checks.parse_pagetypeinfo(text) == {
         "Unmovable": [6, 7, 4, 4, 4, 3, 0, 1, 0, 0, 0],
@@ -145,7 +147,7 @@ def test_pids_from_busybox_ps():
         "ps\r\n    1 root        24 S    /init\r\n    2 root         0 SW   [kthreadd]\r\n"
         "   21 root         0 IW<  [kworker/0:1H-kb]\r\n   22 root        24 S    sysmon\r\n"
         "   52 root        24 S    /usr/sbin/sysmon -v\r\n   23 root       316 S    -sh\r\n"
-        "   33 root       312 R    ps\r\n/ # "
+        "   33 root       312 R    ps\r\n" + linux_checks.PROMPT
     )
     assert linux_checks.pids(out, "sysmon") == [22, 52]
     assert linux_checks.pids(out, "init") == [1]
@@ -220,8 +222,8 @@ def test_reclaim_constants_are_sysmons():
 def test_uptime_probe():
     """UPTIME_PROBE's answer read, not its echo; RECLAIM_WAIT_S covers two of sysmon's looks."""
     probe = linux_checks.UPTIME_PROBE
-    assert linux_checks.parse_uptime(f"{probe}\r\nup=1234.56\r\n/ # ") == 1234.56
-    assert linux_checks.parse_uptime(f"{probe}\r\n/ # ") is None
+    assert linux_checks.parse_uptime(f"{probe}\r\nup=1234.56\r\n{linux_checks.PROMPT}") == 1234.56
+    assert linux_checks.parse_uptime(f"{probe}\r\n{linux_checks.PROMPT}") is None
     look = linux_checks.SYSMON_RECLAIM_EVERY * linux_checks.SYSMON_INTERVAL_S
     assert linux_checks.RECLAIM_WAIT_S >= 2 * look + linux_checks.RECLAIM_DROP_S
     assert linux_checks.RECLAIM_WAIT_WALL_S > linux_checks.RECLAIM_WAIT_S

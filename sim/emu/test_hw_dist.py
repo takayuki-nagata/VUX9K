@@ -178,6 +178,7 @@ class ShellPort:
 
         self.linux_line, self.console, self.replies, self.repl_banner = linux_line, console, replies, repl
         self.repl_cmd = linux_checks.MPY_REPL
+        self.prompt = linux_checks.PROMPT
         self.out = b"s2> "
         self.typed = b""
         self.shell = False
@@ -189,11 +190,11 @@ class ShellPort:
             self.out += data.rstrip(b"\r\n")
         if self.repl and b"\x04" in self.typed:
             self.typed, self.repl = b"", False
-            self.out += b"\r\n/ # "
+            self.out += f"\r\n{self.prompt}".encode()
         elif self.typed.endswith((b"\r", b"\n")):
             line, self.typed = self.typed.strip().decode(), b""
             if line == "linux" and not self.shell:
-                self.out += f"linux\n{self.linux_line}\n\n{self.console}/ # ".encode()
+                self.out += f"linux\n{self.linux_line}\n\n{self.console}{self.prompt}".encode()
                 self.shell = True
             elif self.repl:
                 self.out += f"\r\n{self.replies.get('>>> ' + line, '')}>>> ".encode()
@@ -201,7 +202,7 @@ class ShellPort:
                 self.out += f"\r\n{self.repl_banner} on 2026-11-16; linux\r\n>>> ".encode()
                 self.repl = True
             else:
-                self.out += f"\r\n{self.replies.get(line, '')}/ # ".encode()
+                self.out += f"\r\n{self.replies.get(line, '')}{self.prompt}".encode()
 
     def flush(self):
         pass
@@ -473,10 +474,11 @@ class LostEchoPort(EchoPort):
 
     def write(self, data: bytes):
         import hw_linux
+        import linux_checks
 
         if data == hw_linux.CANCEL_LINE:
             self.cancelled += 1
-            self.typed, self.out = b"", self.out + b"^C\r\n/ # "
+            self.typed, self.out = b"", self.out + f"^C\r\n{linux_checks.PROMPT}".encode()
             return
         if not self.typed and not self.lines:
             self.typed += data  # no echo
@@ -547,7 +549,10 @@ class PastePort:
     write longer than keep (the RX FIFO overrun of a paste sent at once)."""
 
     def __init__(self, keep: int):
+        import linux_checks
+
         self.keep = keep
+        self.prompt = linux_checks.PROMPT
         self.out = b""
         self.typed = b""
 
@@ -559,7 +564,7 @@ class PastePort:
             self.out += f"{text}\r\n".encode()
             if text.startswith("echo "):
                 self.out += f"{text[5:].replace(chr(92), '')}\r\n".encode()
-            self.out += b"/ # "
+            self.out += self.prompt.encode()
 
     def flush(self):
         pass

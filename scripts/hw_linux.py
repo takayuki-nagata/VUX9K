@@ -163,21 +163,22 @@ def banner(image: bytes) -> str | None:
     return m.group().decode() if m else None
 
 
-def run_command(ser, cmd: str, timeout: float = COMMAND_TIMEOUT) -> str | None:
+def run_command(ser, cmd: str, timeout: float = COMMAND_TIMEOUT, prompt: str = linux_checks.PROMPT) -> str | None:
     """One command typed at the shell: what follows its echo up to the next prompt (within
     timeout), None without the echo (a chunk's echo missing: the line is dropped with ^C, so
     the run goes on to its next command). The kernel's lines in it are printed and left out of
-    both."""
+    both. prompt: the shell's prompt after the command (it shows the working directory, so a
+    cd changes it)."""
     try:
         text = send_line(ser, cmd)
     except TimeoutError as e:
         print(f"[WARN] {e}")
         ser.write(CANCEL_LINE)
         ser.flush()
-        read_until(ser, linux_checks.PROMPT, COMMAND_TIMEOUT)
+        read_until(ser, prompt, COMMAND_TIMEOUT)
         return None
     # The echo, the reply and the next prompt can come in one read: read to the prompt
-    out = read_until(ser, linux_checks.PROMPT, timeout, text)
+    out = read_until(ser, prompt, timeout, text)
     for line in linux_checks.KERNEL_LINE.findall(out):
         print(line.rstrip())
     out = linux_checks.without_kernel_lines(out)
