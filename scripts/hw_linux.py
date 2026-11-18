@@ -83,9 +83,13 @@ BOOT_TIMEOUT = 180.0
 # stage's boot of the second (~0.7 s)
 REBOOT_TIMEOUT = 30.0
 COMMAND_TIMEOUT = 60.0
-# init's check of the card after the cut, from its first line to its outcome's: fatcheck
-# reads both FAT copies whole, at the card's ~36 KB/s through Linux (docs/agents/linux.md, "The
-# SD card"): ~4 MB for a 64 GB card
+# init's check of the card after the cut, from its first line to its outcome's. fatcheck's time
+# is mostly its read of every FAT copy (FATSz32 x NumFATs x 512 B), then a walk of the tree
+# (directories only) per 524,288 clusters (docs/agents/linux.md, "The SD card"). The board's
+# card (FAT32 at LBA 63, 32 KB clusters) has its FAT at LBA 95..5029: 4,935 sectors, ~2.5 MB a
+# copy, ~5 MB for two. At ~36 KB/s, the rate of Linux's reads of the card (fatcheck reads 4 KB a
+# copy, likely faster), that is ~140 s: 900 s leaves a margin of 6. A full-size FAT (~16 MB a
+# copy on a 128 GB card with 32 KB clusters) could take longer than this at that rate
 CHECK_TIMEOUT = 900.0
 # The emulator's cut (no power to cut, and no reset while Linux runs): the mounted card's boot
 # sector (vfat's dirty bit set) saved to CUT_SECTOR in RAM, the card unmounted (vfat clears the

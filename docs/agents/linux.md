@@ -256,10 +256,16 @@ small, and prefer an upstream driver and binding where one fits (the UART is ups
   bitmap (64 KB: 524,288 clusters, a 16 GB card with 32 KB clusters, in one window; a larger
   card takes a walk of the tree per window) and its chunk are static, so its exec's block
   holds them: order 5 with them (the package checks it with bbtools' `flthdr.sh`), from a boot
-  that has hardly started. The writes are flushed (`fsync`) before its outcome's line. Its
-  time on the board's card is `hw_linux.py`'s `[TIME]` line (not measured yet: the FAT's two
-  copies are read whole, ~36 KB/s through Linux). `root fatcheck -n /dev/mmcblk0` checks the
-  mounted card after a `sync` without writing (`test_fatcheck_on_the_mounted_card`).
+  that has hardly started. The writes are flushed (`fsync`) before its outcome's line. **A
+  dirty boot's check takes as long as reading the FAT**: every copy whole (FATSz32 x NumFATs x
+  512 B; at the ~36 KB/s of Linux's reads of the card above, though fatcheck's 4 KB a copy may be
+  faster), then a walk of the directories per window of 524,288 clusters. The board's card has
+  ~2.5 MB a copy, ~5 MB in all: ~2-3 min; a full-size FAT32 of a 128 GB card with 32 KB
+  clusters has ~16 MB a copy, ~32 MB in all: ~15 min at that rate (a card formatted with a
+  smaller partition or larger clusters checks faster). Its time on the board's card is
+  `hw_linux.py`'s `[TIME]` line (`CHECK_TIMEOUT`, 900 s, sized for that card). `root
+  fatcheck -n /dev/mmcblk0` checks the mounted card after a `sync` without writing
+  (`test_fatcheck_on_the_mounted_card`).
 - **Writes**: busybox has `sync` and `dd`. The stages read what vfat writes (long names
   beside the 8.3 ones, lowercase flags, deleted entries, fragmented files), but only a
   clean card: a file whose chain doesn't match its size (a write cut off) is a `BadChain` to
