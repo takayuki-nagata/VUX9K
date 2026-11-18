@@ -228,7 +228,20 @@ exec needed. Init does without exec what the inittab and buildroot's `/init` scr
   controlling tty, started again when it exits, after a second if it lived less (a failing
   exec would loop); every orphan reaped;
 - SIGTERM, SIGUSR1 and SIGUSR2 (what busybox's `reboot`, `halt` and `poweroff` send to process 1
-  when it isn't busybox init): sync, umount the card, `reboot(2)`.
+  when it isn't busybox init): every process sent SIGTERM, then SIGKILL, and their ends waited for
+  (2 s at most) before init writes again: the login shell, a session leader with the console as
+  its controlling tty, hangs the tty up as it ends, which flushes what the tty holds (the
+  emulator lost init's `syncing, unmounting` line so); then sync, umount the card, `tcdrain` on
+  the console (liteuart sends what the tty holds on its poll timer, which the soft reset would
+  cut short), `reboot(2)`. The kernel restarts through
+  upstream's `syscon-reboot` (`POWER_RESET_SYSCON`; the device tree's `syscon@40003008` over the
+  GPIO block's `0x8`/`0xC`, its `reboot` node writing `0xA55A` to `0xC`): the soft reset, which
+  starts the first stage in RV32 (`0x8` is never written), and it boots the card's second stage
+  (`test_reboot` in `sim/emu/test_linux.py`, `hw_linux.py`'s last step). The soft reset keeps the
+  caches, the PSRAM, the CLINT and the SD port's divider: the first stage sets what it uses
+  (firmware.md, "Firmware rules (the stages, `fw_common`, `fw_drivers`)"). `halt` and `poweroff`
+  end in upstream's `default_power_off` (the hart in a `wfi` loop): nothing on the board cuts
+  its power, and Button S1 starts the boot again.
 - the system monitor `/usr/sbin/sysmon` ("LEDs and the system monitor") beside the shell, in
   its own session, stdin `/dev/null`, its output on the console: when it dies (a signal other
   than SIGTERM/SIGINT, or a status other than 0: `init: /usr/sbin/sysmon killed by signal 11`)
@@ -602,8 +615,8 @@ each use** (package `vux9k-bbtools`, `linux_workspace/userland/bbtools/`), in
   records how many and how many lines ran, printed by `test_record_measurements`, and asserts
   none lost as `vux_tool.py monitor` sends them (its `Pacer`: 16 bytes, 20 ms apart,
   `--paste-chunk`, `--paste-gap-ms`). It is the last test on a boot: `send_paced` refuses a
-  SoC that has dropped a byte. `hw_linux.py` does the same last, after the card is unmounted
-  (`[PASTE]` lines: the lines that came through, as the board has no counter of dropped bytes;
+  SoC that has dropped a byte. `hw_linux.py` does the same after the card is unmounted, then
+  ends with `reboot` and a second boot (`[PASTE]` lines: the lines that came through, as the board has no counter of dropped bytes;
   the paced paste must pass all of them, the one back to back is only recorded). A lost LF can
   leave a line open, so it types an empty line before `PASTE_DONE`.
   Measured (2026-11-15, 63cd76b): back to back, the emulator dropped 171-176 of the 208 bytes

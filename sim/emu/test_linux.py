@@ -17,8 +17,9 @@ card, an LED, the heap's growth; then its REPL; then the launcher with no free b
 but the one its own shell splits (MPY runs), and with none at all (MPY's exec fails, the shell
 lives on)); after the other
 commands: the card's sample scripts, vi driven by its keys
-(linux_checks.VI_SESSIONS; the file then read from the card image) and, last, a paste at the
-shell, back to back (its dropped bytes recorded) and as vux_tool's monitor paces it (none).
+(linux_checks.VI_SESSIONS; the file then read from the card image), `reboot` back through the
+first and second stage to a second boot from the card, on which the rest runs, and, last, a
+paste at the shell, back to back (its dropped bytes recorded) and as vux_tool's monitor paces it (none).
 
 A third boot (load_linux) has a card that waits before every block it reads, as a real card
 does (test_card_with_read_waits). Three more (load_linux) boot cards without PYLIB.TAR and
@@ -62,6 +63,7 @@ from vux9k import (  # noqa: E402
     hit_rates,
     ms,
     new_soc,
+    preload_firmware,
     press_button,
     send_paced,
     vux_tool,
@@ -207,8 +209,10 @@ def card(image: bytes, dtb: bytes, without: tuple[str, ...] = ()) -> bytes:
 
 
 def boot_direct(image: bytes, dtb: bytes, sd: bytes | None = None, how: str = "load_linux", **faults) -> Booted:
-    """sd: the card (card()'s by default); faults: Soc.sd_insert's."""
+    """sd: the card (card()'s by default); faults: Soc.sd_insert's. The boot ROM holds the
+    first stage, as on the board: reboot goes back to it (test_reboot)."""
     soc = new_soc()
+    preload_firmware(soc)
     soc.sd_insert(card(image, dtb) if sd is None else sd, **faults)
     soc.load_linux(image, dtb)
     meter = Meter(soc, MEASURED)
@@ -217,20 +221,27 @@ def boot_direct(image: bytes, dtb: bytes, sd: bytes | None = None, how: str = "l
     return Booted(soc, boot, how)
 
 
-def boot_from_card(image: bytes, dtb: bytes) -> Booted:
-    soc, _ = s1_env.boot_s2(image=card(image, dtb))
+def linux_at_s2(soc: Soc, image: bytes, dtb: bytes, how: str) -> str:
+    """At the second stage's prompt: `linux` typed, the card's Image and device tree loaded
+    and the kernel booted to the shell's prompt, both measured as how's; the console from the
+    [LINUX] line's text on."""
     soc.run(50 * UART_BIT)
     mark = len(soc.uart_received())
     meter = Meter(soc, MEASURED)
     soc.uart_send(b"linux\r")
     out = wait_for(soc, b"[LINUX] ", timeout_cycles=LOAD_CYCLES, start=mark)
-    meter.done("stage2: linux typed to [LINUX] (the load)")
+    meter.done(f"{how}: linux typed to [LINUX] (the load)")
     meter = Meter(soc, MEASURED)
     boot = wait_for(soc, PROMPT, timeout_cycles=BOOT_CYCLES, start=mark + len(out))
-    meter.done("stage2: [LINUX] to the first prompt")
+    meter.done(f"{how}: [LINUX] to the first prompt")
     line = boot.splitlines()[0]
     assert line == f"Image {len(image)} B, DTB {len(dtb)} B, starting at 0x80000000", line
-    return Booted(soc, boot, "stage2")
+    return boot
+
+
+def boot_from_card(image: bytes, dtb: bytes) -> Booted:
+    soc, _ = s1_env.boot_s2(image=card(image, dtb))
+    return Booted(soc, linux_at_s2(soc, image, dtb, "stage2"), "stage2")
 
 
 def linux_files() -> tuple[bytes, bytes]:
@@ -917,6 +928,39 @@ def test_vi(linux, session):
         got.pop(0)
     want = session.text.splitlines()
     assert got[: len(want)] == want and len(got) > len(want) and PROMPT.decode() in got[len(want)], out
+
+
+def fat32_dirty(image: bytes) -> bool:
+    """The dirty bit vfat sets in the boot sector of the card's first partition while it is
+    mounted (FAT32's state byte at 0x41, FAT_STATE_DIRTY) and clears at the umount."""
+    lba = int.from_bytes(image[0x1C6:0x1CA], "little")
+    return bool(image[lba * 512 + 0x41] & 1)
+
+
+def test_reboot(linux):
+    """reboot at the shell: init stops every process, syncs and unmounts the card (vfat's
+    dirty bit, set while it was mounted, clear again), and the kernel's syscon-reboot
+    soft-resets the SoC (linux_workspace/dts/vux9k.dts): the first stage boots the card's
+    second stage (linux_checks.REBOOT_LINES), whose `linux` boots the kernel again. Both boot
+    paths come back through the stages (load_linux's ROM holds the first stage too). The
+    tests after this one run on that second boot."""
+    soc = linux.soc
+    assert fat32_dirty(soc.sd_image()), "vfat's dirty bit is not set while the card is mounted"
+    image, dtb = linux_files()
+    start = len(soc.uart_received())
+    meter = Meter(soc, MEASURED)
+    send_paced(soc, f"{linux_checks.REBOOT_COMMAND}\n".encode())
+    out = wait_for(soc, s1_env.S2_PROMPT, timeout_cycles=BOOT_CYCLES, start=start)
+    meter.done(f"{linux.how}: reboot typed to the second stage's prompt")
+    lost = linux_checks.missing(out, linux_checks.REBOOT_LINES)
+    if lost:  # the whole console, not assert's shortened repr
+        pytest.fail(f"missing {lost} after reboot:\n{out}")
+    assert s1_env.BANNER in out and s1_env.S2_BANNER in out, out
+    assert not fat32_dirty(soc.sd_image()), "the card's dirty bit is still set after init's umount"
+    boot = linux_at_s2(soc, image, dtb, f"{linux.how}: after reboot")
+    lost = linux_checks.missing(boot, linux_checks.BOOT_LINES)
+    assert not lost, (lost, boot)
+    assert "hello-vux9k" in command(linux, "echo hello-vux9k")
 
 
 def test_card_after_linux(linux, tmp_path):

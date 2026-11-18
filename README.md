@@ -349,7 +349,10 @@ until the UART has sent it, clears `mie` and `mstatus.MIE`, and jumps to `0x8000
 M-mode with `a0` = 0 (the hart), `a1` = `0x807F_0000` (the device tree), `a2` = 0, as the
 emulator's `--linux` starts a kernel. The UART's `EV_ENABLE` stays 0, as neither stage
 writes it: the kernel's liteuart driver polls. The kernel then has all of the PSRAM, the
-stages' memory included; only Button S1 (the board's reset) brings the first stage back.
+stages' memory included. `reboot` at its shell stops every process, unmounts the card and
+soft-resets the SoC (upstream's `syscon-reboot` on GPIO `0xC`): the first stage boots the
+second stage from the card, and `linux` there boots the kernel again. `halt` and `poweroff`
+stop the CPU after the same unmount; Button S1 (the board's reset) then starts the boot again.
 On the board (`make test-hw-linux`, 2026-11-14) the 3.7 MB Image loads in ~15 s and the
 kernel reaches busybox's shell ~13 s later: ~29 s from the bitstream's load. The kernel drives
 the SD card itself (upstream `mmc_spi` on this tree's driver for the SPI master, polled) and

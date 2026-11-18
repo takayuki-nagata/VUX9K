@@ -20,8 +20,9 @@
 //   - reaping every orphan the kernel hands to it;
 //   - SIGTERM (reboot), SIGUSR1 (halt) and SIGUSR2 (poweroff), which busybox's reboot, halt and
 //     poweroff send to process 1: every process sent SIGTERM, then SIGKILL (a shell in /mnt/sd
-//     or a program from the card keeps it busy), sync, the card unmounted (or remounted
-//     read-only if that fails), then the reboot system call.
+//     or a program from the card keeps it busy) and their ends waited for, sync, the card
+//     unmounted (or remounted read-only if that fails), the console drained, then the reboot
+//     system call.
 // Messages go to the console as "init: ..." lines. No stdio: see memprobe.
 
 #include <errno.h>
@@ -33,6 +34,7 @@
 #include <sys/reboot.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <termios.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -46,6 +48,9 @@
 #define RESTART_S 5
 #define RESTART_MAX_S 320
 #define RESTART_RESET_S 60
+// How long init waits for the processes it killed to end before it goes on (one stuck in the
+// card's I/O would otherwise keep it from the umount)
+#define KILL_WAIT_MS 2000
 
 static volatile sig_atomic_t stop_signal;
 static volatile sig_atomic_t alarm_rang;
@@ -236,7 +241,17 @@ static void stop(void) {
     kill(-1, SIGTERM);
     sleep_ms(1000);
     kill(-1, SIGKILL);
-    while (waitpid(-1, 0, WNOHANG) > 0) {
+    // Every process gone before init writes again: the login shell, a session leader with the
+    // console as its controlling tty, hangs the tty up as it ends, which flushes what the tty
+    // holds (the emulator lost the line below so, when the shell ended after it was written)
+    for (unsigned waited = 0; waited < KILL_WAIT_MS; waited += 50) {
+        pid_t pid;
+        while ((pid = waitpid(-1, 0, WNOHANG)) > 0) {
+        }
+        if (pid < 0) {  // ECHILD: none left
+            break;
+        }
+        sleep_ms(50);
     }
     say("syncing, unmounting " CARD_DIR, 0);
     sync();
@@ -247,6 +262,9 @@ static void stop(void) {
         }
     }
     sync();
+    // The console's output first: liteuart sends what the tty holds on its poll timer (HZ),
+    // and the reboot's soft reset (syscon-reboot) would cut the lines above short
+    tcdrain(1);
     reboot(how);
     for (;;) {
         pause();

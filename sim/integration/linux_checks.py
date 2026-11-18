@@ -415,6 +415,18 @@ CARD_CLEANUP = (
 # kernel's report on the console); the card is unmounted when its output lacks CARD_MOUNTED
 MOUNTS_PROBE = "exec 3</proc/mounts; while read l <&3; do echo $l; done; exec 3<&-"
 CARD_MOUNTED = " /mnt/sd "
+# reboot (busybox's applet signals init, linux_workspace/userland/init/): init's lines as it stops
+# every process, syncs and unmounts the card, the kernel's as upstream's syscon-reboot
+# soft-resets the SoC (linux_workspace/dts/vux9k.dts), then the first stage's banner and the
+# second stage's, which the first boots from the card (the stages' versions are the tests')
+REBOOT_COMMAND = "reboot"
+REBOOT_LINES = (
+    "init: stopping every process",
+    "init: syncing, unmounting /mnt/sd",
+    "reboot: Restarting system",
+    "VUX9K Stage 1 (v",
+    "VUX9K Stage 2 (v",
+)
 
 
 def without_kernel_lines(text: str) -> str:

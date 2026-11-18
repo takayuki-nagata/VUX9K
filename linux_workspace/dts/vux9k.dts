@@ -88,7 +88,8 @@
 		 * register each, 32-bit accesses (the block ignores byte strobes): the 6 LEDs'
 		 * register at 0x0 (bit n = LED n, 1 = lit, read back; no direction register, so
 		 * gpio-mmio makes every line an output), and the button S2's at 0x4 (bit 0, 1 while
-		 * pressed), input only. Neither covers 0x8/0xC, the soft reset's registers.
+		 * pressed), input only. Neither covers 0x8/0xC, the soft reset's registers
+		 * (syscon@40003008 below).
 		 * No interrupt: whoever reads the button polls it (sysmon).
 		 */
 		gpio_leds: gpio@40003000 {
@@ -110,6 +111,27 @@
 			#gpio-cells = <2>;
 			label = "button";
 		};
+
+		/*
+		 * The GPIO block's soft-reset registers: 0x8 the ISA for the next soft reset (never
+		 * written: without it the CPU starts in RV32), 0xC the soft reset, which a write of
+		 * 0xA55A starts. The CPU fetches from the boot ROM again (the first stage, which
+		 * boots the card's second stage); the caches, the PSRAM, the CLINT and the SD port's
+		 * divider keep their state, which the first stage doesn't rely on.
+		 */
+		sysctrl: syscon@40003008 {
+			compatible = "vux9k,sysctrl", "syscon";
+			reg = <0x40003008 0x8>;
+			reg-io-width = <4>;
+		};
+	};
+
+	/* reboot(2) after init's sync and umount: upstream's syscon-reboot writes 0xA55A to 0xC */
+	reboot {
+		compatible = "syscon-reboot";
+		regmap = <&sysctrl>;
+		offset = <0x4>;
+		value = <0xA55A>;
 	};
 
 	/*

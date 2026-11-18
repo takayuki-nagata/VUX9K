@@ -152,8 +152,9 @@ clock-and-board.md, "Board UART output that is noise: ModemManager and the bridg
   text tools, MicroPython (its REPL too; linux.md, "MicroPython") and the sample scripts from
   it, writes `\VUX9K\SDTEST.TXT` and reads it back),
   vi driven by `VI_SESSIONS`' keys (`\VUX9K\VITEST.TXT`), then `CARD_CLEANUP` removes the
-  files and unmounts the card, and last a paste at the shell, back to back and paced as the
-  monitor sends it (linux.md, "Text tools and vi"). `[TIME]` lines from the load to the
+  files and unmounts the card, a paste at the shell, back to back and paced as the
+  monitor sends it (linux.md, "Text tools and vi"), and last `reboot` back through the
+  stages to a second boot (linux.md, "Init"). `[TIME]` lines from the load to the
   shell's prompt, each command, each of the card's busyboxes' first exec and vi's sessions,
   `[MEM]` lines with the memory table read right after the boot (`linux_checks.MEM_PROBES`;
   linux.md, "Memory budget"), `[PASTE]` lines with the lines that came through, and `pack.fs`

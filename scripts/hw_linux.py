@@ -15,17 +15,21 @@ it and writes files, which linux_checks.CARD_CLEANUP removes again; MicroPython 
 its modules extracted at the boot, and its REPL); right after the boot the
 shell's builtins read /proc/meminfo and /proc/buddyinfo, and [MEM] lines give linux_checks'
 memory table. Then vi is driven by linux_checks.VI_SESSIONS' keys and cat shows what each
-session left, the card is cleaned up and unmounted, and last a paste at the shell is sent in
+session left, the card is cleaned up and unmounted, then a paste at the shell is sent in
 one write and as vux_tool.py's monitor paces it: [PASTE] lines give how many of its lines came
-through (the paced one must pass them all). Linux never returns to the first stage, so pack.fs
-is loaded once more at the end (not openFPGALoader --reset, which loads the flash's
-bitstream). [TIME] lines give the wall-clock seconds: the put, the load to the second stage's
-prompt, `linux` to its [LINUX] line (reading the card), [LINUX] to the shell's prompt (the
-kernel's boot), the bitstream's load to that prompt, each command, each of the card's
-busyboxes' first exec (its first command), and vi's sessions. With --dist the bitstream comes
-from a `make dist` tree. Against the emulator (--port socket://...) there is no bitstream to
-load: the times start when the port opens. Needs a card with the second stage on it (as make
-test-hw leaves it); the card stays in the board.
+through (the paced one must pass them all). Last `reboot`: init's and the kernel's lines, the
+soft reset's first stage booting the second, whose `linux` boots the kernel again to the
+shell's prompt (linux_checks.REBOOT_LINES). The card is unmounted already then, so init's own
+umount has nothing to do here: sim/emu/test_linux.py's test_reboot checks it (vfat's dirty
+bit). pack.fs is loaded once more at the end, whatever
+failed before (not openFPGALoader --reset, which loads the flash's bitstream). [TIME] lines
+give the wall-clock seconds: the put, the load to the second stage's prompt, `linux` to its
+[LINUX] line (reading the card), [LINUX] to the shell's prompt (the kernel's boot), the
+bitstream's load to that prompt, each command, each of the card's busyboxes' first exec (its
+first command), vi's sessions, and the reboot to the second stage's prompt and the second
+boot. With --dist the bitstream comes from a `make dist` tree. Against the emulator (--port
+socket://...) there is no bitstream to load: the times start when the port opens. Needs a card
+with the second stage on it (as make test-hw leaves it); the card stays in the board.
 """
 
 import argparse
@@ -67,6 +71,9 @@ S2_TIMEOUT = 30.0
 S2_PROMPT_WAIT = 5.0
 LOAD_TIMEOUT = 120.0
 BOOT_TIMEOUT = 180.0
+# reboot to the second stage's prompt: init's second before its SIGKILL, the sync, the first
+# stage's boot of the second (~0.7 s)
+REBOOT_TIMEOUT = 30.0
 COMMAND_TIMEOUT = 60.0
 PUT_LINE_TIMEOUT = 30.0
 # The commands before which the test waits for a free block of linux_checks.BUSYBOX_ORDER (an
@@ -431,6 +438,41 @@ def cleanup(ser) -> list[str]:
     return failures
 
 
+def reboot(ser, image: bytes, times: dict[str, float]) -> list[str]:
+    """reboot at the shell (linux_checks.REBOOT_COMMAND): init's and the kernel's lines and the
+    stages' banners up to the second stage's prompt (linux_checks.REBOOT_LINES), then its
+    `linux`, the kernel's boot lines (its own version line too) and a command. Returns the
+    failures."""
+    t = time.monotonic()
+    text = send_line(ser, linux_checks.REBOOT_COMMAND)
+    got, text = vux_tool.read_until(ser, (vux_tool.S2_PROMPT,), REBOOT_TIMEOUT, text)
+    times["reboot to the second stage's prompt"] = time.monotonic() - t
+    print(text.rstrip())
+    if not got:
+        return [f"reboot: no second-stage prompt within {REBOOT_TIMEOUT} s: {text[-600:]!r}"]
+    failures = []
+    lost = linux_checks.missing(text, linux_checks.REBOOT_LINES)
+    if lost:
+        failures.append(f"reboot: missing {lost}")
+    t = time.monotonic()
+    out = vux_tool.linux(ser, timeout=LOAD_TIMEOUT)
+    times["after reboot: linux to [LINUX]"] = time.monotonic() - t
+    t = time.monotonic()
+    console = read_until(ser, linux_checks.PROMPT, BOOT_TIMEOUT, vux_tool.after_run(out, "[LINUX] "))
+    times["after reboot: [LINUX] to the shell's prompt"] = time.monotonic() - t
+    print(console.rstrip())
+    lost = linux_checks.missing(console, linux_checks.BOOT_LINES)
+    version = banner(image)
+    if version is None or version not in console:
+        lost.append(version or "Linux version")
+    if lost:
+        failures.append(f"the boot after reboot: missing {lost}")
+    reply = run_command(ser, "echo hello-vux9k")
+    if reply is None or "hello-vux9k" not in reply:
+        failures.append(f"after reboot: echo hello-vux9k answered {reply!r}")
+    return failures
+
+
 def paste(ser, pacer: vux_tool.Pacer | None) -> int:
     """linux_checks.PASTE_LINES at the shell in one write (pacer None: back to back at 115200
     baud from the bridge) or as vux_tool.py's monitor sends them (its Pacer on the host's
@@ -567,6 +609,7 @@ def main(argv=None):
         failures += vi(ser, times, split=not emulator)
         failures += cleanup(ser)
         failures += pastes(ser, pasted)
+        failures += reboot(ser, image, times)
     except Exception as e:  # the port gone too: the bitstream is still loaded and the times printed
         hint = vux_tool.garbled_hint(str(e))
         failures.append(f"{type(e).__name__}: {e}" + (f"\n       -> {hint}" if hint else ""))
