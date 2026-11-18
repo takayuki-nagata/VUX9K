@@ -2493,3 +2493,827 @@ mod write {
         }
     }
 }
+
+// ----- The check (feature fat-check) ---------------------------------------------
+
+#[cfg(feature = "fat-check")]
+mod check {
+    use super::*;
+    use fw_common::fat::check::{run, Finding, Kind, Outcome, Report, DIRTY_AT, MAX_LINES};
+    use fw_common::fmt::Sink;
+
+    /// Every image in tests/fat_images/.
+    const ALL: [&str; 5] = [
+        "mkfs_s1",
+        "mkfs_s8_1fat",
+        "vuxtool_s1",
+        "vuxtool_s8",
+        "mkfs_lfn",
+    ];
+
+    struct Line(String);
+    impl Sink for Line {
+        fn put(&mut self, b: u8) {
+            self.0.push(b as char);
+        }
+    }
+
+    fn line(f: &Finding) -> String {
+        let mut l = Line(String::new());
+        f.put(&mut l);
+        l.0
+    }
+
+    /// The check of `d` with a bitmap of `bitmap` bytes and a chunk of `chunk`: the
+    /// report, the lines, the card.
+    fn run_on(
+        d: MemDisk,
+        repair: bool,
+        bitmap: usize,
+        chunk: usize,
+    ) -> (Report, Vec<String>, Option<MemDisk>) {
+        let mut lines = Vec::new();
+        let (mut bits, mut buf) = (std::vec![0xAAu8; bitmap], std::vec![0u8; chunk]);
+        let (report, d) = run(d, repair, &mut buf, &mut bits, &mut |f| lines.push(line(f)));
+        (report, lines, d)
+    }
+
+    /// The check with a 64-byte bitmap (512 clusters: one window) and 8 KB chunks; the
+    /// report, the lines and the image after it.
+    fn check(img: Vec<u8>, repair: bool) -> (Report, Vec<String>, Vec<u8>) {
+        let (r, lines, d) = run_on(disk(img), repair, 64, 8192);
+        (r, lines, d.unwrap().img)
+    }
+
+    /// The counts by kind that aren't 0.
+    fn counts(r: &Report) -> Vec<(Kind, u32)> {
+        ALL_KINDS
+            .iter()
+            .map(|&k| (k, r.count(k)))
+            .filter(|&(_, n)| n != 0)
+            .collect()
+    }
+
+    const ALL_KINDS: [Kind; 14] = [
+        Kind::FatMismatch,
+        Kind::BadValue,
+        Kind::BadFsinfo,
+        Kind::ShortChain,
+        Kind::LongChain,
+        Kind::BrokenChain,
+        Kind::Loop,
+        Kind::BadFirst,
+        Kind::EmptyWithCluster,
+        Kind::TooDeep,
+        Kind::TreeTooBig,
+        Kind::CrossLink,
+        Kind::Lost,
+        Kind::FsinfoFree,
+    ];
+
+    fn bpb16(img: &[u8], at: usize) -> usize {
+        u16::from_le_bytes([img[PART + at], img[PART + at + 1]]) as usize
+    }
+
+    /// Clusters in the volume (from the BPB, not through fw_common).
+    fn clusters(img: &[u8]) -> u32 {
+        let total = match bpb16(img, 19) {
+            0 => le32(img, PART + 32) as usize,
+            n => n,
+        };
+        let meta = bpb16(img, 14) + img[PART + 16] as usize * le32(img, PART + 36) as usize;
+        ((total - meta) / img[PART + 13] as usize) as u32
+    }
+
+    fn entry(img: &[u8], c: u32) -> u32 {
+        le32(img, fat_at(img, c)) & 0x0FFF_FFFF
+    }
+
+    /// `set` in every FAT copy.
+    fn set_all(img: &mut [u8], c: u32, v: u32) {
+        for copy in 0..img[PART + 16] as usize {
+            let at = fat_at(img, c) + copy * le32(img, PART + 36) as usize * SECTOR;
+            patch(img, at, &v.to_le_bytes());
+        }
+    }
+
+    /// Free entries of the first FAT.
+    fn free_in_fat(img: &[u8]) -> u32 {
+        (2..clusters(img) + 2)
+            .filter(|&c| entry(img, c) == 0)
+            .count() as u32
+    }
+
+    /// The `n`th free cluster from `from` on.
+    fn free_cluster(img: &[u8], from: u32, n: usize) -> u32 {
+        (from..clusters(img) + 2)
+            .filter(|&c| entry(img, c) == 0)
+            .nth(n)
+            .unwrap()
+    }
+
+    fn fsinfo_at(img: &[u8]) -> usize {
+        PART + bpb16(img, 48) * SECTOR
+    }
+
+    /// The chain from `first` (first FAT).
+    fn chain_of(img: &[u8], first: u32) -> Vec<u32> {
+        let mut out = std::vec![first];
+        loop {
+            let next = entry(img, *out.last().unwrap());
+            if next >= 0x0FFF_FFF8 {
+                return out;
+            }
+            out.push(next);
+        }
+    }
+
+    /// Lost clusters: a chain of `n` free clusters (one from `from` on, the next ones
+    /// after it), ended, in every copy; the clusters.
+    fn add_lost(img: &mut [u8], from: u32, n: usize) -> Vec<u32> {
+        let cs: Vec<u32> = (0..n).map(|i| free_cluster(img, from, i)).collect();
+        for (i, &c) in cs.iter().enumerate() {
+            set_all(img, c, cs.get(i + 1).copied().unwrap_or(0x0FFF_FFFF));
+        }
+        cs
+    }
+
+    fn set_dirty(img: &mut [u8]) {
+        img[PART + DIRTY_AT] |= 1;
+    }
+
+    #[test]
+    fn every_fixture_is_clean() {
+        for name in ALL {
+            let img = image(name);
+            let (r, lines, after) = check(img.clone(), false);
+            assert_eq!(r.outcome, Outcome::Clean, "{name}: {lines:?}");
+            assert_eq!(counts(&r), [], "{name}");
+            assert!(lines.is_empty(), "{name}: {lines:?}");
+            assert_eq!(r.clusters, clusters(&img), "{name}");
+            assert_eq!(r.free, free_in_fat(&img), "{name}");
+            assert_eq!(r.fsinfo_free, Some(r.free), "{name}");
+            assert!(!r.dirty);
+            assert!(after == img, "{name}: written without repair");
+            #[cfg(feature = "fat-full")]
+            assert_eq!(mount(img.clone()).unwrap().free_clusters(), Ok(r.free));
+            // A repair finds nothing to do but FSInfo's next-free hint (mkfs.fat's is set)
+            let (r2, _, repaired) = check(img.clone(), true);
+            assert_eq!((r2.outcome, r2.freed), (Outcome::Clean, 0), "{name}");
+            let fsinfo = fsinfo_at(&img);
+            assert_eq!(le32(&repaired, fsinfo + 488), r.free);
+            assert_eq!(le32(&repaired, fsinfo + 492), u32::MAX);
+            let d = disk(repaired.clone());
+            let (r3, _, d) = run_on(d, true, 64, 8192);
+            assert_eq!(r3.outcome, Outcome::Clean);
+            assert_eq!(
+                d.unwrap().writes,
+                0,
+                "{name}: a second repair writes nothing"
+            );
+        }
+    }
+
+    /// One field of mkfs_s1 broken per case: what the check counts.
+    fn broken_cases() -> Vec<(&'static str, Vec<u8>, Vec<(Kind, u32)>)> {
+        let mut out = Vec::new();
+        let base = image("mkfs_s1");
+        let frag = first_cluster(&base, b"FRAG    BIN");
+        let frag_chain = chain_of(&base, frag);
+        let b = first_cluster(&base, b"B       BIN");
+        let b_chain = chain_of(&base, b);
+        let fat_sectors = le32(&base, PART + 36) as usize;
+        let mut case = |name: &'static str, f: &dyn Fn(&mut Vec<u8>), want: &[(Kind, u32)]| {
+            let mut img = base.clone();
+            f(&mut img);
+            if !name.starts_with("FSInfo") {
+                // FSInfo's free count unknown: a change of the free clusters is no note
+                let at = fsinfo_at(&img) + 488;
+                patch(&mut img, at, &[0xFF; 4]);
+            }
+            out.push((name, img, want.to_vec()));
+        };
+        case(
+            "copies differ",
+            &|i| {
+                let at = fat_at(i, frag) + fat_sectors * SECTOR;
+                patch(i, at, &0x0FFF_FFF0u32.to_le_bytes());
+            },
+            &[(Kind::FatMismatch, 1)],
+        );
+        case(
+            "copies differ in the reserved entries",
+            &|i| {
+                let at = fat_at(i, 1) + fat_sectors * SECTOR;
+                i[at] ^= 1;
+            },
+            &[(Kind::FatMismatch, 1)],
+        );
+        case(
+            "copies differ in the top bits",
+            &|i| {
+                let at = fat_at(i, frag) + fat_sectors * SECTOR + 3;
+                i[at] ^= 0x10;
+            },
+            &[(Kind::FatMismatch, 1)],
+        );
+        case(
+            "used, and free in the second copy only",
+            &|i| {
+                let at = fat_at(i, frag) + fat_sectors * SECTOR;
+                patch(i, at, &[0; 4]);
+            },
+            &[(Kind::FatMismatch, 1)],
+        );
+        case(
+            "short chain",
+            &|i| {
+                let e = entry_at(i, b"FRAG    BIN");
+                patch(i, e + 28, &(5000u32 + 1024).to_le_bytes());
+            },
+            &[(Kind::ShortChain, 1)],
+        );
+        case(
+            "long chain",
+            &|i| {
+                let e = entry_at(i, b"FRAG    BIN");
+                patch(i, e + 28, &512u32.to_le_bytes());
+            },
+            &[(Kind::LongChain, 1)],
+        );
+        case(
+            "loop",
+            &|i| set_all(i, *frag_chain.last().unwrap(), frag),
+            &[(Kind::Loop, 1)],
+        );
+        case(
+            "loop into the middle",
+            &|i| set_all(i, *frag_chain.last().unwrap(), frag_chain[3]),
+            &[(Kind::Loop, 1)],
+        );
+        case(
+            "a cluster that is its own next",
+            &|i| set_all(i, b_chain[1], b_chain[1]),
+            &[(Kind::Loop, 1)],
+        );
+        case(
+            "chain into a free cluster",
+            &|i| {
+                set_all(i, frag_chain[2], 0);
+            },
+            // the clusters after it are lost
+            &[
+                (Kind::BrokenChain, 1),
+                (Kind::Lost, frag_chain.len() as u32 - 3),
+            ],
+        );
+        case(
+            "chain into a bad cluster",
+            &|i| set_all(i, *frag_chain.last().unwrap(), 0x0FFF_FFF7),
+            &[(Kind::BrokenChain, 1)],
+        );
+        case(
+            "value outside the volume",
+            &|i| {
+                let c = free_cluster(i, 2, 0);
+                set_all(i, c, 0x0FFF_FFF0);
+                let c = free_cluster(i, 2, 0);
+                set_all(i, c, 1);
+            },
+            // both are used and nothing reaches them
+            &[(Kind::BadValue, 2), (Kind::Lost, 2)],
+        );
+        case(
+            "bad cluster marks are neither used nor lost",
+            &|i| {
+                let c = free_cluster(i, 2, 0);
+                set_all(i, c, 0x0FFF_FFF7);
+            },
+            &[],
+        );
+        case(
+            "cross-link",
+            &|i| set_all(i, b_chain[0], *frag_chain.last().unwrap()),
+            // B.BIN's second cluster is no longer reached
+            &[(Kind::CrossLink, 1), (Kind::Lost, 1)],
+        );
+        case(
+            "directory cross-linked to a file",
+            &|i| {
+                let sub = first_cluster(i, b"SUB        ");
+                let e = entry_at(i, b"B       BIN");
+                patch(i, e + 20, &((sub >> 16) as u16).to_le_bytes());
+                patch(i, e + 26, &(sub as u16).to_le_bytes());
+                patch(i, e + 28, &512u32.to_le_bytes());
+            },
+            &[(Kind::CrossLink, 1), (Kind::Lost, b_chain.len() as u32)],
+        );
+        case(
+            "lost cluster",
+            &|i| {
+                add_lost(i, 2, 1);
+            },
+            &[(Kind::Lost, 1)],
+        );
+        case(
+            "lost chain",
+            &|i| {
+                add_lost(i, 600, 3);
+            },
+            &[(Kind::Lost, 3)],
+        );
+        case(
+            "FSInfo's lead signature",
+            &|i| {
+                let at = fsinfo_at(i);
+                i[at] ^= 1;
+            },
+            &[(Kind::BadFsinfo, 1)],
+        );
+        case(
+            "FSInfo's struct signature",
+            &|i| {
+                let at = fsinfo_at(i) + 484;
+                i[at] ^= 1;
+            },
+            &[(Kind::BadFsinfo, 1)],
+        );
+        case(
+            "FSInfo's trail signature",
+            &|i| {
+                let at = fsinfo_at(i) + 508;
+                i[at] ^= 1;
+            },
+            &[(Kind::BadFsinfo, 1)],
+        );
+        case(
+            "FSInfo's free count",
+            &|i| {
+                let at = fsinfo_at(i) + 488;
+                patch(i, at, &5u32.to_le_bytes());
+            },
+            &[(Kind::FsinfoFree, 1)],
+        );
+        case(
+            "first cluster outside the volume",
+            &|i| {
+                let e = entry_at(i, b"B       BIN");
+                patch(i, e + 26, &1u16.to_le_bytes());
+            },
+            &[(Kind::BadFirst, 1), (Kind::Lost, b_chain.len() as u32)],
+        );
+        case(
+            "first cluster past the volume",
+            &|i| {
+                let e = entry_at(i, b"B       BIN");
+                patch(i, e + 20, &0x0FF0u16.to_le_bytes());
+            },
+            &[(Kind::BadFirst, 1), (Kind::Lost, b_chain.len() as u32)],
+        );
+        case(
+            "directory without a cluster",
+            &|i| {
+                let e = entry_at(i, b"SUB        ");
+                patch(i, e + 26, &[0, 0]);
+            },
+            &[(Kind::BadFirst, 1), (Kind::Lost, 2)],
+        );
+        case(
+            "file of a size without a cluster",
+            &|i| {
+                let e = entry_at(i, b"B       BIN");
+                patch(i, e + 26, &[0, 0]);
+            },
+            &[(Kind::ShortChain, 1), (Kind::Lost, b_chain.len() as u32)],
+        );
+        case(
+            "empty file with a cluster",
+            &|i| {
+                let e = entry_at(i, b"B       BIN");
+                patch(i, e + 28, &[0; 4]);
+            },
+            &[(Kind::EmptyWithCluster, 1)],
+        );
+        case(
+            "directory chain loops",
+            &|i| {
+                let d = first_cluster(i, b"VUX9K      ");
+                let last = *chain_of(i, d).last().unwrap();
+                set_all(i, last, d);
+            },
+            &[(Kind::Loop, 1)],
+        );
+        case(
+            "directory chain broken",
+            &|i| {
+                let d = first_cluster(i, b"VUX9K      ");
+                set_all(i, d, 0x0FFF_FFF0);
+            },
+            // its second cluster's entries, files and SUB, are no longer reached
+            &[(Kind::BadValue, 1), (Kind::BrokenChain, 1), (Kind::Lost, 0)],
+        );
+        out
+    }
+
+    #[test]
+    fn broken_images_are_found() {
+        for (name, img, want) in broken_cases() {
+            let (r, lines, after) = check(img.clone(), false);
+            let mut got = counts(&r);
+            let mut want: Vec<(Kind, u32)> = want.into_iter().collect();
+            // Lost counts the case can't know in advance (0: some)
+            if let Some(w) = want.iter_mut().find(|w| w.0 == Kind::Lost && w.1 == 0) {
+                w.1 = r.count(Kind::Lost);
+                assert_ne!(w.1, 0, "{name}");
+            }
+            got.sort_by_key(|g| g.0 as usize);
+            want.sort_by_key(|w| w.0 as usize);
+            assert_eq!(got, want, "{name}: {lines:?}");
+            let problems = want.iter().any(|w| !matches!(w.0, Kind::FsinfoFree));
+            let outcome = if problems {
+                Outcome::Problems
+            } else {
+                Outcome::Clean
+            };
+            assert_eq!(r.outcome, outcome, "{name}");
+            assert_eq!(lines.len() as u32, r.counts.iter().sum::<u32>(), "{name}");
+            assert!(after == img, "{name}: written without repair");
+        }
+    }
+
+    #[test]
+    fn windows_add_up_to_one() {
+        for (name, img, _) in broken_cases() {
+            let (one, mut one_lines, _) = run_on(disk(img.clone()), false, 4096, 8192);
+            // 8 clusters a window, and FAT reads of a sector per copy
+            let (many, mut many_lines, _) = run_on(disk(img.clone()), false, 1, 1024);
+            assert_eq!(one, many, "{name}");
+            one_lines.sort();
+            many_lines.sort();
+            assert_eq!(one_lines, many_lines, "{name}");
+        }
+    }
+
+    #[test]
+    fn lines() {
+        let cases = broken_cases();
+        let lines_of = |name: &str| {
+            let img = cases.iter().find(|c| c.0 == name).unwrap().1.clone();
+            check(img, false).1
+        };
+        let img = image("mkfs_s1");
+        let frag = first_cluster(&img, b"FRAG    BIN");
+        let b = first_cluster(&img, b"B       BIN");
+        let free = free_in_fat(&img);
+        let lost = free_cluster(&img, 2, 0);
+        assert_eq!(
+            lines_of("copies differ"),
+            [std::format!("FAT copies differ in sector {}", frag >> 7)]
+        );
+        assert_eq!(
+            lines_of("long chain"),
+            [std::format!(
+                "FRAG.BIN: chain longer than the size from {frag}"
+            )]
+        );
+        assert_eq!(
+            lines_of("short chain"),
+            [std::format!(
+                "FRAG.BIN: chain shorter than the size from {frag}"
+            )]
+        );
+        assert_eq!(
+            lines_of("loop"),
+            [std::format!("FRAG.BIN: chain loops from {frag}")]
+        );
+        let chain = chain_of(&img, frag);
+        assert_eq!(
+            lines_of("chain into a bad cluster"),
+            [std::format!(
+                "FRAG.BIN: chain broken from {frag} at {}",
+                chain.last().unwrap()
+            )]
+        );
+        assert_eq!(
+            lines_of("value outside the volume"),
+            [
+                std::format!("FAT entry out of range at cluster {lost}: 0x0FFFFFF0"),
+                std::format!(
+                    "FAT entry out of range at cluster {}: 0x00000001",
+                    free_cluster(&img, lost + 1, 0)
+                ),
+                std::format!("lost cluster {lost}"),
+                std::format!("lost cluster {}", free_cluster(&img, lost + 1, 0)),
+            ]
+        );
+        assert_eq!(
+            lines_of("cross-link"),
+            [
+                std::format!("B.BIN: cross-linked cluster {}", chain.last().unwrap()),
+                std::format!("lost cluster {}", chain_of(&img, b)[1]),
+            ]
+        );
+        assert_eq!(
+            lines_of("FSInfo's lead signature"),
+            ["FSInfo signature wrong"]
+        );
+        assert_eq!(
+            lines_of("FSInfo's free count"),
+            [std::format!("free clusters {free}, FSInfo said 5")]
+        );
+        assert_eq!(
+            lines_of("first cluster outside the volume")[0],
+            "B.BIN: first cluster outside the volume: 1"
+        );
+        assert_eq!(
+            lines_of("empty file with a cluster"),
+            [std::format!("B.BIN: empty file with cluster {b}")]
+        );
+        // The ones the cases above don't show (after MAX_LINES others)
+        for (kind, want) in [
+            (Kind::TooDeep, "LOOP0: directory too deep at 9"),
+            (
+                Kind::TreeTooBig,
+                "LOOP0: directory tree larger than the volume at 9",
+            ),
+        ] {
+            let f = Finding {
+                kind,
+                name: *b"LOOP0      ",
+                cluster: 9,
+                value: 0,
+            };
+            assert_eq!(line(&f), want);
+        }
+        // The lines stop at MAX_LINES, the counts go on
+        let mut img = image("mkfs_s1");
+        add_lost(&mut img, 100, 30);
+        let (r, lines, _) = check(img, false);
+        assert_eq!(r.count(Kind::Lost), 30);
+        assert_eq!(lines.len() as u32, MAX_LINES);
+    }
+
+    /// SUB with `n` entries for itself: a tree that never ends.
+    fn self_nested(n: usize) -> Vec<u8> {
+        let mut img = image("mkfs_s1");
+        let sub = first_cluster(&img, b"SUB        ");
+        let at = data_start(&img) + (sub as usize - 2) * SECTOR;
+        let mut slot = (at..at + SECTOR)
+            .step_by(32)
+            .find(|&s| img[s] == 0)
+            .unwrap();
+        for k in 0..n {
+            let mut e = [0u8; 32];
+            e[..11].copy_from_slice(b"LOOP0      ");
+            e[4] = b'0' + k as u8;
+            e[11] = 0x10;
+            e[26..28].copy_from_slice(&(sub as u16).to_le_bytes());
+            patch(&mut img, slot, &e);
+            slot += 32;
+        }
+        img
+    }
+
+    #[test]
+    fn depth_and_size_of_the_tree() {
+        // One entry for itself: 32 deep (the root, VUX9K, SUB and 29 times itself), then
+        // TooDeep; each level claims SUB and its X.TXT again (the last one SUB only)
+        let (r, lines, _) = check(self_nested(1), false);
+        assert_eq!(r.outcome, Outcome::Problems);
+        assert_eq!(r.count(Kind::TooDeep), 1, "{lines:?}");
+        assert_eq!(r.count(Kind::TreeTooBig), 0);
+        assert_eq!(r.count(Kind::CrossLink), 30 + 29);
+        assert_eq!(r.count(Kind::Lost), 0);
+        // (its line comes after MAX_LINES of cross-links)
+        assert_eq!(lines.len() as u32, MAX_LINES);
+        // Two: a tree of 2^31 directories, stopped after as many clusters as are used
+        let (r, lines, _) = check(self_nested(2), false);
+        assert_eq!(r.count(Kind::TreeTooBig), 1, "{lines:?}");
+        assert!(r.count(Kind::CrossLink) > 0);
+        let (one, many) = (
+            run_on(disk(self_nested(2)), false, 4096, 8192).0,
+            run_on(disk(self_nested(2)), false, 1, 1024).0,
+        );
+        assert_eq!(one, many);
+        // A tree too big within one directory's chain: a budget of 0 more clusters is
+        // reached at a cluster change too
+        let mut img = self_nested(2);
+        let sub = first_cluster(&img, b"SUB        ");
+        let at = data_start(&img) + (sub as usize - 2) * SECTOR;
+        // SUB gets a second cluster (full first one): the budget runs out at either
+        for s in (at..at + SECTOR).step_by(32) {
+            if img[s] == 0 {
+                img[s] = 0xE5;
+            }
+        }
+        let extra = free_cluster(&img, 2, 0);
+        set_all(&mut img, sub, extra);
+        set_all(&mut img, extra, 0x0FFF_FFFF);
+        let (r, _, _) = check(img, false);
+        assert_eq!(r.count(Kind::TreeTooBig), 1);
+    }
+
+    #[test]
+    fn errors() {
+        // A BPB the mount refuses: its error, no card back
+        let mut img = image("mkfs_s1");
+        patch(&mut img, PART + 16, &[3]);
+        let (r, lines, d) = run_on(disk(img), true, 64, 8192);
+        assert_eq!(r.outcome, Outcome::Error(FatError::BadBpb));
+        assert!(lines.is_empty() && d.is_none());
+        // A card error anywhere: the boot sector, each FAT copy, FSInfo, a directory
+        let img = image("mkfs_s1");
+        let fat = (fat_at(&img, 0) / SECTOR) as u32;
+        let fat_sectors = le32(&img, PART + 36);
+        let root = (data_start(&img) / SECTOR) as u32;
+        let fsinfo = (fsinfo_at(&img) / SECTOR) as u32;
+        let d = MemDisk {
+            fail_read: Some(2048),
+            ..disk(img.clone())
+        };
+        // the mount reads the boot sector first
+        assert_eq!(
+            run_on(d, false, 64, 8192).0.outcome,
+            Outcome::Error(FatError::Io(2048))
+        );
+        for lba in [fat, fat + 1, fat + fat_sectors, fsinfo, root] {
+            let d = MemDisk {
+                fail_read: Some(lba),
+                ..disk(img.clone())
+            };
+            let (r, _, d) = run_on(d, false, 64, 1024);
+            assert_eq!(r.outcome, Outcome::Error(FatError::Io(lba)), "{lba}");
+            assert_eq!(d.unwrap().writes, 0);
+        }
+        // The boot sector after the mount, which reads it through the cache-less path:
+        // fail it only for the check's own read
+        let d = Once {
+            d: disk(img.clone()),
+            lba: 2048,
+            reads: 0,
+        };
+        let mut bits = [0u8; 64];
+        let mut buf = [0u8; 8192];
+        let (r, _) = run(d, false, &mut buf, &mut bits, &mut |_| ());
+        assert_eq!(r.outcome, Outcome::Error(FatError::Io(2048)));
+    }
+
+    /// A card whose second read of `lba` fails (the mount reads it once).
+    struct Once {
+        d: MemDisk,
+        lba: u32,
+        reads: u32,
+    }
+    impl BlockDevice for Once {
+        fn read(&mut self, lba: u32, buf: &mut [u8; SECTOR]) -> bool {
+            if lba == self.lba {
+                self.reads += 1;
+                if self.reads == 2 {
+                    return false;
+                }
+            }
+            self.d.read(lba, buf)
+        }
+        fn write(&mut self, lba: u32, buf: &[u8; SECTOR]) -> bool {
+            self.d.write(lba, buf)
+        }
+    }
+
+    /// The sectors where two images differ.
+    fn changed(a: &[u8], b: &[u8]) -> Vec<u32> {
+        (0..a.len() / SECTOR)
+            .filter(|&s| a[s * SECTOR..(s + 1) * SECTOR] != b[s * SECTOR..(s + 1) * SECTOR])
+            .map(|s| s as u32)
+            .collect()
+    }
+
+    /// mkfs_s1 (two FATs) or mkfs_s8_1fat with lost clusters in two FAT sectors, dirty.
+    fn lost_only(name: &str) -> (Vec<u8>, Vec<u32>) {
+        let mut img = image(name);
+        let mut lost = add_lost(&mut img, 2, 2);
+        lost.extend(add_lost(&mut img, 300, 1));
+        set_dirty(&mut img);
+        (img, lost)
+    }
+
+    #[test]
+    fn repair_frees_lost_clusters() {
+        for name in ["mkfs_s1", "mkfs_s8_1fat"] {
+            let (img, lost) = lost_only(name);
+            let free = free_in_fat(&img);
+            let (r, _, fixed) = check(img.clone(), true);
+            assert_eq!(r.outcome, Outcome::Repaired, "{name}");
+            assert!(r.dirty);
+            assert_eq!((r.freed, r.free), (3, free + 3), "{name}");
+            for &c in &lost {
+                assert_eq!(entry(&fixed, c), 0, "{name}");
+            }
+            // Every copy, FSInfo, the dirty bit
+            let fats = img[PART + 16] as u32;
+            let fat = (fat_at(&img, 0) / SECTOR) as u32;
+            let fs = le32(&img, PART + 36);
+            let mut want = std::vec![2048, (fsinfo_at(&img) / SECTOR) as u32];
+            for copy in 0..fats {
+                want.extend([fat + copy * fs, fat + copy * fs + 300 / 128]);
+            }
+            want.sort();
+            assert_eq!(changed(&img, &fixed), want, "{name}");
+            if fats == 2 {
+                let fat_bytes = fs as usize * SECTOR;
+                let at = fat_at(&img, 0);
+                assert!(fixed[at..at + fat_bytes] == fixed[at + fat_bytes..at + 2 * fat_bytes]);
+            }
+            assert_eq!(fixed[PART + DIRTY_AT] & 1, 0);
+            assert_eq!(le32(&fixed, fsinfo_at(&img) + 488), free + 3);
+            // Clean now, and a repair writes nothing
+            let (r, lines, d) = run_on(disk(fixed.clone()), true, 64, 8192);
+            assert_eq!((r.outcome, r.dirty), (Outcome::Clean, false), "{lines:?}");
+            assert_eq!(d.unwrap().writes, 0);
+            // Many windows, small reads: the same image
+            let (r, _, d) = run_on(disk(img.clone()), true, 1, 1024);
+            assert_eq!(r.outcome, Outcome::Repaired);
+            assert!(d.unwrap().img == fixed, "{name}");
+        }
+    }
+
+    #[test]
+    fn repair_without_problems_clears_the_dirty_bit() {
+        let mut img = image("mkfs_s1");
+        set_dirty(&mut img);
+        // Without repair nothing changes
+        let (r, _, same) = check(img.clone(), false);
+        assert_eq!((r.outcome, r.dirty), (Outcome::Clean, true));
+        assert!(same == img);
+        let (r, _, fixed) = check(img.clone(), true);
+        assert_eq!((r.outcome, r.freed), (Outcome::Clean, 0));
+        assert_eq!(fixed[PART + DIRTY_AT] & 1, 0);
+        // Without FSInfo (its sector number 0): only the dirty bit
+        let mut img = image("mkfs_s1");
+        set_dirty(&mut img);
+        patch(&mut img, PART + 48, &[0, 0]);
+        let (r, _, fixed) = check(img.clone(), true);
+        assert_eq!((r.outcome, r.fsinfo_free), (Outcome::Clean, None));
+        assert_eq!(changed(&img, &fixed), [2048]);
+    }
+
+    #[test]
+    fn problems_leave_all_but_fsinfo_alone() {
+        let mut img = image("mkfs_s1");
+        let frag = first_cluster(&img, b"FRAG    BIN");
+        let b = first_cluster(&img, b"B       BIN");
+        add_lost(&mut img, 2, 2);
+        let last = *chain_of(&img, frag).last().unwrap();
+        set_all(&mut img, b, last);
+        set_dirty(&mut img);
+        let (r, _, after) = check(img.clone(), true);
+        assert_eq!(r.outcome, Outcome::Problems);
+        assert_eq!((r.count(Kind::CrossLink), r.count(Kind::Lost)), (1, 3));
+        assert_eq!(r.freed, 0);
+        let fsinfo = fsinfo_at(&img);
+        assert_eq!(changed(&img, &after), [(fsinfo / SECTOR) as u32]);
+        assert_eq!(&after[fsinfo + 488..fsinfo + 496], &[0xFF; 8]);
+        assert_eq!(after[PART + DIRTY_AT] & 1, 1);
+        // Once unknown, a second repair writes nothing; nor without FSInfo
+        let (_, _, d) = run_on(disk(after), true, 64, 8192);
+        assert_eq!(d.unwrap().writes, 0);
+        patch(&mut img, fsinfo, &[0; 4]);
+        let (r, _, d) = run_on(disk(img), true, 64, 8192);
+        assert_eq!(r.count(Kind::BadFsinfo), 1);
+        assert_eq!(d.unwrap().writes, 0);
+    }
+
+    #[test]
+    fn power_loss_during_a_repair() {
+        for name in ["mkfs_s1", "mkfs_s8_1fat"] {
+            let (img, _) = lost_only(name);
+            let (_, _, d) = run_on(disk(img.clone()), true, 64, 8192);
+            let d = d.unwrap();
+            let (writes, fixed) = (d.writes, d.img);
+            assert!(writes >= 4, "{name}");
+            for limit in 0..writes {
+                let d = MemDisk {
+                    write_limit: Some(limit),
+                    ..disk(img.clone())
+                };
+                let (r, _, d) = run_on(d, true, 64, 8192);
+                assert!(
+                    matches!(r.outcome, Outcome::Error(FatError::Io(_))),
+                    "{name} cut {limit}"
+                );
+                let cut = d.unwrap().img;
+                // What the cut left: lost clusters at most, no problem
+                let (r, lines, _) = check(cut.clone(), false);
+                assert_eq!(r.problems(), 0, "{name} cut {limit}: {lines:?}");
+                // The next repair finishes the job, to the same image
+                let (r, _, again) = check(cut, true);
+                assert!(
+                    matches!(r.outcome, Outcome::Repaired | Outcome::Clean),
+                    "{name} cut {limit}"
+                );
+                assert!(again == fixed, "{name} cut {limit}");
+                let (r, _, _) = check(again, false);
+                assert_eq!(r.outcome, Outcome::Clean, "{name} cut {limit}");
+            }
+        }
+    }
+}

@@ -16,6 +16,9 @@ fat-write = []
 # free_clusters, the launcher (launch) and the kernel loader (linux): what the second
 # stage's file manager needs (the first stage uses none of it)
 fat-full = ["fat-write"]
+# fat::check: a check of the volume that streams its FAT, and its few repairs (Linux's card
+# checker; neither stage uses it)
+fat-check = []
 
 [dependencies]
 

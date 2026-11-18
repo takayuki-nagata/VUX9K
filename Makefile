@@ -229,11 +229,13 @@ coverage-fw: emu-py firmware build-hack build-zephyr-demo build-zephyr apps
 
 # Host tests of the firmware's hardware-independent logic (firmware/fw_common)
 HOST_TARGET ?= $(shell rustc -vV | sed -n 's/^host: //p')
-# (with fat-full, so the FAT writes are tested; again with fat-write alone, which the second
-# stage's install without the file manager uses; the plain build, the first stage's, is built too)
+# (with fat-full and fat-check, so the FAT writes and the check are tested; again with fat-write
+# alone, which the second stage's install without the file manager uses, and with fat-check alone,
+# Linux's card checker's; the plain build, the first stage's, is built too)
 test-fw-host:
-	cd firmware && $(CARGO) test -p fw_common --target $(HOST_TARGET) --features fat-full
+	cd firmware && $(CARGO) test -p fw_common --target $(HOST_TARGET) --features fat-full,fat-check
 	cd firmware && $(CARGO) test -p fw_common --target $(HOST_TARGET) --features fat-write
+	cd firmware && $(CARGO) test -p fw_common --target $(HOST_TARGET) --features fat-check
 	cd firmware && $(CARGO) build -p fw_common --target $(HOST_TARGET)
 
 # The FAT32 images fw_common's host tests read (from mkfs.fat/mtools and vux_tool), rebuilt and
@@ -274,7 +276,7 @@ coverage-rust: coverage-rust-tool firmware hwtest build-hack build-zephyr build-
 		$(CARGO) llvm-cov report --release --json --summary-only --output-path $(RUST_COV_REPORT)/emu.json && \
 		$(CARGO) llvm-cov report --release --lcov --output-path $(RUST_COV_REPORT)/emu.info
 	cd firmware && export CARGO_TARGET_DIR=$(CURDIR)/$(RUST_COV_DIR)/fw-target $(RUST_COV_FW_ENV) && \
-		$(CARGO) llvm-cov test -p fw_common --target $(HOST_TARGET) --features fat-full \
+		$(CARGO) llvm-cov test -p fw_common --target $(HOST_TARGET) --features fat-full,fat-check \
 			--json --summary-only --output-path $(RUST_COV_REPORT)/fw_common.json && \
 		$(CARGO) llvm-cov report -p fw_common --target $(HOST_TARGET) --lcov --output-path $(RUST_COV_REPORT)/fw_common.info
 	$(PYTHON) scripts/coverage_rust.py $(RUST_COV_REPORT)/emu.json $(RUST_COV_REPORT)/fw_common.json \

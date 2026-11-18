@@ -9,7 +9,8 @@
 //! what a file manager needs (`names`: long names read, listed and looked up, paths with
 //! `.` and `..` resolved from a working directory; `write`: directories made and removed,
 //! files moved between them, free space counted); long names are only read, everything
-//! written gets an 8.3 name.
+//! written gets an 8.3 name. Feature `fat-check` (on its own) adds `check`: the volume
+//! checked with its FAT streamed, lost clusters freed.
 //!
 //! A volume is FAT32 when its BPB says so (`FATSz16 == 0`), whatever its cluster count,
 //! so small test images work; FAT16 and exFAT are refused (`NotFat32`). No multiply or
@@ -17,6 +18,8 @@
 //! arithmetic shifts by it. tests/fat_images/ holds images mkfs.fat and mtools made
 //! (sim/emu/test_fat_images.py), which the host tests read.
 
+#[cfg(feature = "fat-check")]
+pub mod check;
 mod dir;
 #[cfg(feature = "fat-full")]
 mod names;

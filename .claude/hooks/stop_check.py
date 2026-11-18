@@ -98,8 +98,8 @@ def plan(paths: list[str]) -> tuple[list[tuple[str, list[str], Path]], list[tupl
     for crate in fw_crates:
         cmd = ["cargo", "check", "--quiet"]
         if crate == "fw_common":
-            # its writes, tests and the fat_host example are behind the fat-full feature
-            cmd += ["--features", "fat-full", "--all-targets"]
+            # its writes, check, tests and the fat_host example are behind fat-full and fat-check
+            cmd += ["--features", "fat-full,fat-check", "--all-targets"]
         checks.append((f"cargo check (firmware/{crate})", cmd, ROOT / "firmware" / crate))
     if "emu/" in rust:
         checks.append(("cargo check (emu)", ["cargo", "check", "--quiet", "--workspace"], ROOT / "emu"))

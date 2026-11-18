@@ -22,7 +22,8 @@ application linked at the PSRAM's start that the second stage's `run` starts in 
 prints a0-a2 and soft-resets on `r`), `hw_test`,
 `fw_drivers` (the MMIO drivers they share) and `fw_common` (the hardware-independent
 logic, no MMIO, tested on the host with `cargo test -p fw_common --target <host triple>
---features fat-full` and again with `fat-write` alone — `make test-fw-host`; `make
+--features fat-full,fat-check` and again with `fat-write` and `fat-check` alone — `make
+test-fw-host`; `make
 firmware-size` holds the first stage to the 16 KB it runs from and prints the second's
 size, 38 KB, which a RAM boot sends at ~1550 cycles a byte on the RTL).
 **When you build a member from within its own directory (`cd firmware/stage1
@@ -181,7 +182,15 @@ binaries land in the single shared `firmware/target/riscv32im-unknown-none-elf/`
   and `mkdir`, `rmdir`, `move_to`, `replace` (the second stage's `put`), `free_clusters`,
   and `install` making a missing `\VUX9K\`. New entries get 8.3 names only. What the first stage prints for an error
   (`boot::put_boot_error`) is in its binary, so `FatError::NotEmpty` exists only with
-  `fat-full`.
+  `fat-full`. `fat-check` (on its own, needs neither: Linux's card checker) is
+  `fat/check.rs`, a check that streams the FAT through a caller's chunk and marks clusters in
+  a caller's bitmap window by window (a few MB of FAT don't fit Linux's free RAM), and its
+  three repairs: lost clusters freed, FSInfo's free count, the dirty bit cleared, only when
+  lost clusters are all it found (any other problem: FSInfo's counts to unknown, nothing
+  else written). An entry free in one FAT copy only counts as used, and as lost rather than a
+  mismatch when nothing reaches it, so a
+  repair cut between the copies' writes is finished by the next one (`tests/fat.rs`'s
+  `check` module cuts it after every write).
 - **Writes are ordered for power loss** (feature `fat-write`, `fat/write.rs`): a new file's
   data and chain reach the card before its directory entry, a removed file's entry goes
   before its chain, so an interrupted change only leaves clusters nothing uses. With
