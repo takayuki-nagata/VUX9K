@@ -232,7 +232,14 @@ small, and prefer an upstream driver and binding where one fits (the UART is ups
   read-only mount ends, the whole card's when fatcheck exits. A card without fatcheck (an
   older card tree): `init: fatcheck not on the card (VUX9K/LINUX/BIN/fatcheck)`, then the
   mount. The check runs before init blocks any signal; fatcheck starts with SIGINT and SIGHUP
-  ignored (init's, kept by execve), so a ^C can't cut a repair short. The lines are
+  ignored (init's, kept by execve), so a ^C can't cut a repair short. A reboot, halt or
+  poweroff signal to init during the check is only noted (`on_stop`): init, pid 1 and waiting
+  for fatcheck, acts on it after the check, the mount and the shell's start, so a long check
+  can't be cut short that way either. Should the umount after the copy fail (`init: card check
+  skipped, /mnt/sd not unmounted`; nothing holds the card then, so it isn't expected), the card
+  stays mounted read-only, the read-write mount fails on it (`init: /dev/mmcblk0p1 not
+  mounted: ...`), and the boot goes on with the card read-only, unchecked and without the home;
+  the next clean reboot unmounts it, and the boot after that checks it. The lines are
   `linux_checks.CARD_CHECK*` (`test_linux_checks.py` holds them to init.c and fatcheck's exit
   statuses); `test_linux.py`'s `test_card_check_of_a_dirty_bit` (only the bit set: clean, the
   bit cleared), `test_card_check_after_a_cut` (the image of a running SoC's card taken at the
