@@ -194,7 +194,7 @@ one formatted without a partition table is refused). What VUX9K uses is in the d
 | `\VUX9K\STAGE2.OLD` | The previous one, booted when `STAGE2.BIN` is missing, broken or too old |
 | `\VUX9K\APPS\` | Applications as VUX9 v4 files, started by the second stage's `run` (a release ships the demos as `sd/VUX9K/APPS/`) |
 | `\VUX9K\LINUX\Image`, `\VUX9K\LINUX\vux9k.dtb` | A noMMU Linux kernel and its device tree as `make linux` builds them (`build/linux/arch/riscv/boot/Image`, `build/linux/vux9k.dtb`), copied unchanged; the second stage's `linux` boots them (a release ships neither) |
-| `\VUX9K\LINUX\BIN\` | Programs for that Linux (`make linux-dist`'s `VUX9K/LINUX/BIN/`, e.g. `memprobe`, the text tools, MicroPython's `MPY`): the kernel mounts the card's partition on `/mnt/sd` and has this directory on the shell's `PATH` |
+| `\VUX9K\LINUX\BIN\` | Programs for that Linux (`make linux-dist`'s `VUX9K/LINUX/BIN/`, e.g. `memprobe`, the text tools, MicroPython's `MPY`, `fatcheck`, the card's check that Linux runs at boot when the card was not cleanly unmounted): the kernel mounts the card's partition on `/mnt/sd` and has this directory on the shell's `PATH` |
 | `\VUX9K\LINUX\BIN\python` | MicroPython's launcher for that Linux (a shell script): `python` (the REPL), `python FILE ARGS` or `python -c CODE` runs `MPY` with those arguments, dropping the kernel's caches first when it sees no free 512 kB block of RAM for it; if the kernel still finds none, the console shows its allocation failure and `MPY` dies with SIGSEGV: reboot. `PYTHON_DEBUG=1 python ...` shows what it saw and whether it dropped |
 | `\VUX9K\LINUX\PYLIB.TAR`, `\VUX9K\LINUX\PYLIB.VER` | MicroPython's modules for that Linux as one tar archive and its version (`make linux-dist`'s; the modules' names are longer than 8.3); Linux extracts it into `\VUX9K\LINUX\PYLIB\` at the first boot after `PYLIB.VER` changed, where `MPY` imports them from |
 
@@ -366,6 +366,10 @@ card is `dev`'s. Root is `root COMMAND` (a command as root, e.g. `root umount /m
 initramfs), not against an attacker. The kernel drives
 the SD card itself (upstream `mmc_spi` on this tree's driver for the SPI master, polled) and
 mounts its FAT32 partition on `/mnt/sd`, read and write; the stages read what it writes.
+A card that was not cleanly unmounted (a power cut or a bitstream load while Linux had it
+mounted: FAT32's dirty bit) is checked before that mount by the card's `fatcheck`, which frees
+lost clusters and clears the bit when that is all it finds; anything else it reports (`init:
+card check: problems, run fsck.fat on a PC`) and leaves the card as it is, and Linux boots on.
 The board's six LEDs are the kernel's LED class: `/sys/class/leds/led0` (the kernel's
 `heartbeat` trigger, faster under load), `led1`-`led4`, the bar of `sysmon`, a system monitor
 (Rust) that init starts at boot, and `led5` (`mmc0`: the card's accesses). The bar shows the CPU's

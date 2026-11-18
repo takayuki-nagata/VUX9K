@@ -214,6 +214,50 @@ small, and prefer an upstream driver and binding where one fits (the UART is ups
 - **Init mounts it on `/mnt/sd`** ("Init": it waits up to 5 s for `/dev/mmcblk0p1`, then mounts
   it vfat, the files the login user's, and prints `init: /dev/mmcblk0p1 mounted on /mnt/sd`, or
   `init: no card`; "Users and root").
+- **A card that was not cleanly unmounted is checked before that mount** (init.c's
+  `check_card`). vfat sets FAT32's dirty bit (the boot sector's byte 0x41, bit 0) when it
+  mounts the card and clears it at the umount, but only where its mount found it clear: a card
+  cut off once (a power cut, a bitstream load while Linux had it mounted) stays dirty until
+  something clears it. Init reads the partition's boot sector after its wait (one sector: a
+  clean card's boot prints nothing more); with the bit set (and a FAT32 BPB) it says `init:
+  card not cleanly unmounted, checking`, mounts the card read-only, copies the card's
+  `VUX9K/LINUX/BIN/fatcheck` to `/run/fatcheck` (0700), unmounts the card, runs the copy on the
+  whole card (`/dev/mmcblk0`: it reads the MBR) with the console as its output, removes it and
+  says `init: card check: clean`, `repaired`, `problems, run fsck.fat on a PC` or `failed`
+  (by its exit status), then mounts the card read-write as always. The card is not mounted
+  while fatcheck writes the device, so no mount caches what it changes: the last close of a
+  block device drops its page cache (`blkdev_flush_mapping`), the partition's when the
+  read-only mount ends, the whole card's when fatcheck exits. A card without fatcheck (an
+  older card tree): `init: fatcheck not on the card (VUX9K/LINUX/BIN/fatcheck)`, then the
+  mount. The check runs before init blocks any signal; fatcheck starts with SIGINT and SIGHUP
+  ignored (init's, kept by execve), so a ^C can't cut a repair short. The lines are
+  `linux_checks.CARD_CHECK*` (`test_linux_checks.py` holds them to init.c and fatcheck's exit
+  statuses); `test_linux.py`'s `test_card_check_of_a_dirty_bit` (only the bit set: clean, the
+  bit cleared), `test_card_check_after_a_cut` (the image of a running SoC's card taken at the
+  first write of a `dd; sync`: clean or repaired) and `test_card_check_of_a_cross_link`
+  (problems, the boot goes on, the card read-write, the bit still set after an umount, for the
+  next boot to check again); `hw_linux.py`'s cut step on the board (a bitstream load with the
+  card mounted; `[TIME] card check ...` is the check's time) and on the emulator (the mounted
+  card's boot sector, its bit set, written back after an umount).
+- **fatcheck** (`linux_workspace/userland/fatcheck/`, package `vux9k-fatcheck`, on the card
+  only) is `fw_common::fat::check` (firmware.md, "Firmware rules (the stages, `fw_common`,
+  `fw_drivers`)", `fat-check`) with sysmon's Rust-and-C shape ("LEDs and the system monitor"):
+  `fatcheck [-n] DEVICE`, one line per finding (`fatcheck: ...`, the first
+  `check::MAX_LINES`, then how many more), the outcome last (`fatcheck: clean, free clusters F
+  of C[, dirty bit cleared]`, `repaired, lost clusters freed: N, ...`, `problems: N found, not
+  repaired`, `error: ...`), exit 0 clean, 1 repaired, 2 problems, 3 error (a usage too). Its
+  repairs are the check's: lost clusters freed, FSInfo's free count, the dirty bit cleared,
+  and only when lost clusters are all it found; anything else (a cross-link, a chain shorter
+  or longer than its file, a loop) is left for fsck.fat on a PC, and the bit stays set. It
+  reads the FAT in 8 KB `pread`s (`read_sectors` overridden: a system call per sector was the
+  default) through the whole card's page cache, which is clean and reclaimable; its cluster
+  bitmap (64 KB: 524,288 clusters, a 16 GB card with 32 KB clusters, in one window; a larger
+  card takes a walk of the tree per window) and its chunk are static, so its exec's block
+  holds them: order 5 with them (the package checks it with bbtools' `flthdr.sh`), from a boot
+  that has hardly started. The writes are flushed (`fsync`) before its outcome's line. Its
+  time on the board's card is `hw_linux.py`'s `[TIME]` line (not measured yet: the FAT's two
+  copies are read whole, ~36 KB/s through Linux). `root fatcheck -n /dev/mmcblk0` checks the
+  mounted card after a `sync` without writing (`test_fatcheck_on_the_mounted_card`).
 - **Writes**: busybox has `sync` and `dd`. The stages read what vfat writes (long names
   beside the 8.3 ones, lowercase flags, deleted entries, fragmented files), but only a
   clean card: a file whose chain doesn't match its size (a write cut off) is a `BadChain` to
@@ -233,6 +277,8 @@ exec needed. Init does without exec what the inittab and buildroot's `/init` scr
   (the LED class; nothing mounted it once busybox init and its inittab were gone);
 - the SD card on `/mnt/sd` ("The SD card"), its files the login user's (`uid=1000,gid=1000,
   fmask=0022,dmask=0022`), and the user's home on it, created when missing ("Users and root");
+  before that, a card that was not cleanly unmounted checked by the card's fatcheck ("The SD
+  card"; ~1.2 KB of init's code and strings, a host compile's estimate);
 - what the login user needs of root's files: the console's tty, the LEDs, `/proc/pagetypeinfo`
   ("Users and root");
 - the login shell `-/bin/sh` (it reads `/etc/profile`) in its own session with the console as
@@ -411,7 +457,13 @@ together (sync-points.md).
   `core::fmt` (numbers are written by hand: `Line`), no allocator, `panic = "abort"` with a
   handler that prints and `_exit`s. `make test-sysmon-host` (a dependency of
   `test-linux-emu`) runs its tests on the host with a fake `Sys`; `cargo test` there needs
-  `--lib`, since the staticlib has no panic runtime on the host.
+  `--lib`, since the staticlib has no panic runtime on the host. fatcheck ("The SD card") is
+  built the same way, with `fw_common` in it ("Userland packages"), and `make
+  test-fatcheck-host` (also before `test-linux-emu`) runs its tests on fw_common's FAT
+  fixtures with an image in memory as its `Disk`. Its C side keeps to `open`, `pread`,
+  `pwrite`, `fsync` and `write` (no stdio, no malloc; check `nm` of `fatcheck.gdb` as for init,
+  "Users and root"); the Rust side links `memcpy`, `memset`, `memcmp` and `strlen` from libc
+  and nothing else (`nm` of its staticlib, ~14 KB of code and constants).
 
 ## Memory budget
 
@@ -522,8 +574,9 @@ paths (`test_linux.py`'s `test_record_measurements`), the board's `hw_linux.py` 
 ## Userland packages
 
 This repository's own programs are buildroot packages of the external tree, one per program
-(the first: `vux9k-memprobe`, which `linux_checks.COMMANDS` runs; in the initramfs `vux9k-init`,
-`vux9k-sysmon` and the setuid `vux9k-vuxctl`, "Users and root"):
+(the first: `vux9k-memprobe`, which `linux_checks.COMMANDS` runs; on the card too
+`vux9k-fatcheck`, "The SD card"; in the initramfs `vux9k-init`, `vux9k-sysmon` and the setuid
+`vux9k-vuxctl`, "Users and root"):
 - The source is in `linux_workspace/userland/<name>/` (with a `Makefile` that builds from
   buildroot's `CC`/`CFLAGS`/`LDFLAGS`); the package in
   `linux_workspace/buildroot/package/<pkg>/` (`Config.in` and `<pkg>.mk`: `generic-package`,
@@ -542,6 +595,14 @@ This repository's own programs are buildroot packages of the external tree, one 
   stamp (`.vux9k-variant`) rebuilds the port from scratch: CI restores `build/buildroot` from
   its cache under a fresh checkout's mtimes, so the port rebuilds on every CI run. That is
   safe; it costs only time.
+- **A crate that depends on `firmware/fw_common` is built where it is** (`vux9k-fatcheck`):
+  buildroot rsyncs a local site into `build/buildroot/build/<pkg>-*/`, where the crate's
+  relative path to `fw_common` leads nowhere, so the package passes the source directory as
+  the userland Makefile's `CRATE_DIR`, cargo runs there (`--locked`; its `.cargo/config.toml`
+  and `rust-toolchain.toml` are found from there) and writes into the build directory's
+  `target/` (`--target-dir`), and `main.c` is compiled from the rsynced copy. A change to
+  `fw_common` is built at the next `make linux-rootfs` (every run rebuilds the package), and
+  CI's cache key (`linux_workspace/buildroot/`) needs no `firmware/` path.
 - **A FLAT executable's stack is fixed at link time** (elf2flt `-s`; nothing grows it). Give
   each package `<PKG>_FLAT_STACKSIZE` (buildroot passes it to elf2flt, `package/Makefile.in`);
   `riscv32-buildroot-linux-uclibc-flthdr -p` on the built file shows it.
