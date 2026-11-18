@@ -32,7 +32,7 @@ BOOT_LINES = (
     # This tree's init (linux_workspace/userland/init/)
     "init: /dev/mmcblk0p1 mounted on /mnt/sd",
     "hush - the humble shell",
-    # The login shell's profile: /etc/motd (its first line the name and version, OS_RELEASE's),
+    # The login shell's profile: the motd (its first line the name and version, OS_RELEASE's),
     # then MemFree and MemTotal read with builtins
     "VUX9K Linux ",
     "Try: python, ",

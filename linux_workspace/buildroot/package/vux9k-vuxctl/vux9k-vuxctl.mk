@@ -20,12 +20,17 @@ define VUX9K_VUXCTL_BUILD_CMDS
 	$(TARGET_MAKE_ENV) $(MAKE) $(TARGET_CONFIGURE_OPTS) -C $(@D) vuxctl
 endef
 
+# Its other names are hard links, not symbolic ones: in the initramfs (ramfs) a symbolic link's
+# target takes a page of its own (page_symlink), 4 KB of RAM for good each, where a hard link is
+# a directory entry. The cpio keeps them (buildroot's rsync -H, cpio's newc), and the kernel's
+# unpacking links them (init/initramfs.c, maybe_link). ln -f replaces the symbolic links an
+# earlier build left in the target directory
 define VUX9K_VUXCTL_INSTALL_TARGET_CMDS
 	$(INSTALL) -D -m 0755 $(@D)/vuxctl $(TARGET_DIR)/usr/sbin/vuxctl
-	ln -sf /usr/sbin/vuxctl $(TARGET_DIR)/sbin/reboot
-	ln -sf /usr/sbin/vuxctl $(TARGET_DIR)/sbin/halt
-	ln -sf /usr/sbin/vuxctl $(TARGET_DIR)/sbin/poweroff
-	ln -sf /usr/sbin/vuxctl $(TARGET_DIR)/usr/bin/root
+	ln -f $(TARGET_DIR)/usr/sbin/vuxctl $(TARGET_DIR)/sbin/reboot
+	ln -f $(TARGET_DIR)/usr/sbin/vuxctl $(TARGET_DIR)/sbin/halt
+	ln -f $(TARGET_DIR)/usr/sbin/vuxctl $(TARGET_DIR)/sbin/poweroff
+	ln -f $(TARGET_DIR)/usr/sbin/vuxctl $(TARGET_DIR)/usr/bin/root
 endef
 
 # vuxctl setuid root, run by root and the group dev only (board/users.txt: gid 1000). And

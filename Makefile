@@ -430,7 +430,7 @@ LINUX_ROOTFS = $(BUILDROOT_OUT)/images/rootfs.cpio
 # sources are outside CI's cache key for build/buildroot (docs/agents/linux.md, "Userland packages")
 VUX9K_BR_PACKAGES = vux9k-bbtools vux9k-init vux9k-memprobe vux9k-micropython vux9k-scripts vux9k-sysmon \
 	vux9k-vuxctl
-# The version board/post-build.sh writes into /etc/os-release and /etc/motd: the same
+# The version board/post-build.sh writes into /etc/os-release and the motd: the same
 # `git describe` as make linux-dist's MANIFEST.json (git_describe). post-build runs on every
 # build, so the initramfs follows each commit (and the Image is linked again)
 linux-rootfs: export VUX9K_VERSION = $(shell git describe --tags --always --dirty)

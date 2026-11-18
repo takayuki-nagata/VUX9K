@@ -22,15 +22,19 @@
 //                                          with ARGs as root, as init starts it: its own
 //                                          session, stdin /dev/null, its output on the console
 //                                          (sysmon's reclaim writes drop_caches)
-// Anything else prints the usage, status 2. No stdio: see memprobe.
+// Anything else prints the usage, status 2. No stdio: see memprobe. Nor libc's opendir/readdir
+// (with malloc behind them) or execvp: with them vuxctl was 23,688 B against init's ~13 KB, in
+// the initramfs (RAM for good) and copied whole at each exec; /proc is read with getdents64
+// and the PATH walked here.
 
 #define _GNU_SOURCE
-#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
 #include <signal.h>
+#include <stdint.h>
 #include <string.h>
+#include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -44,6 +48,8 @@
 #define STOP_STEP_MS 50
 // The sysmons stopped at most (a step cap: there is one, init's, or ledctl's)
 #define MAX_SYSMONS 16
+// root's COMMAND looked up in this when the caller's environment has no PATH
+#define DEFAULT_PATH "/sbin:/usr/sbin:/bin:/usr/bin"
 
 extern char **environ;
 
@@ -96,12 +102,60 @@ static int signal_init(int sig) {
     return 0;
 }
 
+// argv[0] executed with the caller's environment: as it is when it has a /, otherwise from each
+// of the PATH's directories in turn (execvp's search, without its fallback of running a file
+// that isn't an executable through the shell: the kernel runs a #! script itself). Returns
+// only when none could be executed, with errno EACCES if a file was found but refused,
+// otherwise the last error
+static void exec_path(char **argv) {
+    const char *name = argv[0];
+    if (strchr(name, '/')) {
+        execve(name, argv, environ);
+        return;
+    }
+    const char *path = 0;
+    for (char **e = environ; *e; e++) {
+        if (!strncmp(*e, "PATH=", 5)) {
+            path = *e + 5;
+            break;
+        }
+    }
+    if (!path) {
+        path = DEFAULT_PATH;
+    }
+    size_t len = strlen(name);
+    int refused = 0;
+    errno = ENOENT;
+    for (;;) {
+        const char *end = strchr(path, ':');
+        size_t dir = end ? (size_t)(end - path) : strlen(path);
+        char file[256];
+        // An empty entry is the working directory, as in execvp
+        const char *d = dir ? path : ".";
+        size_t n = dir ? dir : 1;
+        if (n + 1 + len < sizeof file) {
+            memcpy(file, d, n);
+            file[n] = '/';
+            memcpy(file + n + 1, name, len + 1);
+            execve(file, argv, environ);
+            refused |= errno == EACCES;
+        }
+        if (!end) {
+            break;
+        }
+        path = end + 1;
+    }
+    if (refused) {
+        errno = EACCES;
+    }
+}
+
 static int root(char **argv) {
     if (become_root()) {
         return 1;
     }
     if (argv[0]) {
-        execvp(argv[0], argv);
+        exec_path(argv);
         put(2, "root: ", argv[0], ": ");
         put(2, strerror(errno), "\n", 0);
         return 127;
@@ -204,27 +258,42 @@ static int ended(pid_t pid) {
     return paren && paren[1] == ' ' && paren[2] == 'Z';
 }
 
+// One record of getdents64 (the kernel's struct linux_dirent64; libc has no declaration)
+struct dirent64_record {
+    uint64_t ino;
+    int64_t off;
+    unsigned short reclen;
+    unsigned char type;
+    char name[];
+};
+
 // Every running sysmon sent SIGTERM; returns once each has ended, or after STOP_WAIT_MS
 static void stop_sysmons(void) {
     pid_t pids[MAX_SYSMONS];
     size_t found = 0;
-    DIR *proc = opendir("/proc");
-    if (!proc) {
+    int proc = open("/proc", O_RDONLY | O_DIRECTORY);
+    if (proc < 0) {
         return;
     }
-    struct dirent *d;
-    while (found < MAX_SYSMONS && (d = readdir(proc))) {
-        char path[32], comm[32];
-        pid_t pid = pid_of(d->d_name);
-        if (!pid || read_file(proc_path(path, pid, "comm"), comm, sizeof comm) < 0 ||
-            strcmp(comm, SYSMON_NAME "\n")) {
-            continue;
-        }
-        if (kill(pid, SIGTERM) == 0) {
-            pids[found++] = pid;
+    // The records are 8-byte aligned in the buffer, as the kernel writes them
+    uint64_t buf[128];
+    long n;
+    while (found < MAX_SYSMONS && (n = syscall(SYS_getdents64, proc, buf, sizeof buf)) > 0) {
+        for (long at = 0; at < n && found < MAX_SYSMONS;) {
+            const struct dirent64_record *d = (const void *)((const char *)buf + at);
+            char path[32], comm[32];
+            pid_t pid = pid_of(d->name);
+            at += d->reclen;
+            if (!pid || read_file(proc_path(path, pid, "comm"), comm, sizeof comm) < 0 ||
+                strcmp(comm, SYSMON_NAME "\n")) {
+                continue;
+            }
+            if (kill(pid, SIGTERM) == 0) {
+                pids[found++] = pid;
+            }
         }
     }
-    closedir(proc);
+    close(proc);
     for (unsigned waited = 0; waited < STOP_WAIT_MS; waited += STOP_STEP_MS) {
         size_t left = 0;
         for (size_t i = 0; i < found; i++) {

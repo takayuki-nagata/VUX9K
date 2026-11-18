@@ -563,7 +563,12 @@ each use** (package `vux9k-bbtools`, `linux_workspace/userland/bbtools/`), in
 - **The terminal**: `/etc/profile` (`board/post-build.sh`) exports `HOME=/mnt/sd` (the card:
   the initramfs is RAM, lost at a reset), `EDITOR=vi`, `TERM=vt100` and `MICROPYPATH`
   ("MicroPython"), sets PS1 to user@host:dir (busybox's `FEATURE_EDITING_FANCY_PROMPT`; hush
-  ignores PS1 without it), shows `/etc/motd` and MemFree with builtins, sources the card's
+  ignores PS1 without it; the user from `$USER`, not `\u`, whose getpwuid reads `/etc/passwd`
+  at every prompt), shows the motd (an `echo` in the profile, not a file read with `read`: hush's
+  `read` takes a system call a byte, with a ppoll and two sigprocmasks around each, and the
+  motd's ~180 bytes read so were ~700 system calls at every start of the shell, the likely
+  bulk of the ~23M cycles, ~1.3 s, the boot to the prompt took more with them) and MemFree (`/proc/meminfo`'s first two
+  lines with builtins), sources the card's
   `pylib` once a boot, and doesn't cd: the prompt is `root@vux9k:/# `, which
   `linux_checks.PROMPT` and `hw_linux.py` wait for (`linux_checks.BASE_COMMANDS` checks the
   values). The console has no size (TIOCGWINSZ is 0x0
