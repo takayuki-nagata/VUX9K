@@ -455,7 +455,15 @@ $(LINUX_PATCHED): $(LINUX_STAMP)
 	for p in $(LINUX_PATCHES); do patch -d $(LINUX_DIR) -p1 --forward --batch < $$p || \
 		{ echo "$$p failed: $(LINUX_DIR) removed, as it holds part of the set"; rm -rf $(LINUX_DIR); exit 1; }; done
 	touch $@
-linux: linux-rootfs $(LINUX_PATCHED)
+# The objects in $(LINUX_OUT) belong to one tree, the tarball's with this patch set: a tree unpacked
+# again has the tarball's old mtimes, older than objects built from another set, which Kbuild would
+# then keep. A tree patched since the stamp, or another version or set, empties $(LINUX_OUT) first.
+LINUX_TREE_STAMP = $(LINUX_OUT)/.vux9k-tree-$(LINUX_VERSION)-$(notdir $(LINUX_PATCHED))
+$(LINUX_TREE_STAMP): $(LINUX_PATCHED)
+	rm -rf $(LINUX_OUT)
+	mkdir -p $(LINUX_OUT)
+	touch $@
+linux: linux-rootfs $(LINUX_PATCHED) $(LINUX_TREE_STAMP)
 	@mkdir -p $(LINUX_OUT)
 	echo 'CONFIG_INITRAMFS_SOURCE="$(CURDIR)/$(LINUX_ROOTFS)"' > $(LINUX_OUT)/initramfs.config
 	$(LINUX_MAKE) rv32_nommu_virt_defconfig

@@ -134,6 +134,13 @@ small, and prefer an upstream driver and binding where one fits (the UART is ups
   changed, was added or removed) is deleted and unpacked again first: patches are never applied
   over each other. So edit a patch, not the files in `vendor/linux-*`: an edit there is lost at
   the next unpack, and CI unpacks every run.
+- **`build/linux/` is emptied whenever the tree is patched again** (its stamp
+  `.vux9k-tree-<version>-.vux9k-patched-<hash>`, older than the tree's or missing). An unpacked
+  tarball's sources keep their release mtimes, older than any object built since, and Kbuild
+  rebuilds by mtime: a build directory reused across patch sets kept the first set's objects,
+  among them a reference to a function only a dropped patch defined. The PIE link (the kernel is
+  RELOCATABLE) makes such an undefined reference a PLT entry, and `relocate_kernel` applies
+  `R_RISCV_RELATIVE` only, so the call jumped outside the kernel. CI builds fresh.
 - Write a patch with `git diff --no-index` between a copy of the upstream files and the changed
   ones (`a/` and `b/` paths, `-p1`); `scripts/checkpatch.pl --no-tree` on it finds the kernel's
   style problems (its "Missing Signed-off-by" doesn't apply here).
