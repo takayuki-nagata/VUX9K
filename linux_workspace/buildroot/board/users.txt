@@ -3,7 +3,10 @@
 
 # buildroot's users table (BR2_ROOTFS_USERS_TABLES; support/scripts/mkusers): the login user
 # beside the skeleton's root. Its group of the same name and id; its password `*`, locked
-# (nothing here logs in with one: init starts the shell); its home on the card, where files
-# stay (mkusers also makes the directory in the initramfs, under the card's mount point).
+# (nothing here logs in with one: init starts the shell as this user); its home on the card,
+# where files stay, which init creates there from /etc/skel (mkusers also makes the directory
+# in the initramfs, under the card's mount point: hidden while the card is mounted, and init
+# starts the shell in / without the card). linux_workspace/userland/init/init.c's USER_*
+# constants hold the same name, ids and home.
 # Fields: user uid group gid password home shell groups comment
 dev 1000 dev 1000 * /mnt/sd/home/dev /bin/sh - VUX9K user

@@ -15,7 +15,8 @@ it and writes files, which linux_checks.CARD_CLEANUP removes again; MicroPython 
 its modules extracted at the boot, and its REPL); right after the boot the
 shell's builtins read /proc/meminfo and /proc/buddyinfo, and [MEM] lines give linux_checks'
 memory table. Then vi is driven by linux_checks.VI_SESSIONS' keys and cat shows what each
-session left, the card is cleaned up and unmounted, then a paste at the shell is sent in
+session left, the card is cleaned up and unmounted (the shell in / then, the umount as
+root), then a paste at the shell is sent in
 one write and as vux_tool.py's monitor paces it: [PASTE] lines give how many of its lines came
 through (the paced one must pass them all). Last `reboot`: init's and the kernel's lines, the
 soft reset's first stage booting the second, whose `linux` boots the kernel again to the
@@ -428,12 +429,12 @@ def vi(ser, times: dict[str, float], split: bool = True) -> list[str]:
 
 def cleanup(ser) -> list[str]:
     """linux_checks.CARD_CLEANUP, then the mount table read with the shell's builtins: the card
-    must be unmounted. Returns the failures."""
+    must be unmounted. The shell is in / after it (PROMPT_AT_ROOT). Returns the failures."""
     failures = []
-    for cmd in linux_checks.CARD_CLEANUP:
-        if run_command(ser, cmd) is None:
+    for cmd, prompt in linux_checks.cleanup_prompts():
+        if run_command(ser, cmd, prompt=prompt) is None:
             failures.append(f"{cmd}: no echo")
-    mounts = run_command(ser, linux_checks.MOUNTS_PROBE)
+    mounts = run_command(ser, linux_checks.MOUNTS_PROBE, prompt=linux_checks.PROMPT_AT_ROOT)
     if mounts is None or linux_checks.CARD_MOUNTED in mounts:
         failures.append(f"the card is still mounted after {linux_checks.CARD_CLEANUP[-1]!r}: {mounts!r}"[:600])
     return failures
@@ -478,7 +479,8 @@ def paste(ser, pacer: vux_tool.Pacer | None) -> int:
     """linux_checks.PASTE_LINES at the shell in one write (pacer None: back to back at 115200
     baud from the bridge) or as vux_tool.py's monitor sends them (its Pacer on the host's
     clock), then PASTE_DONE once the driver has polled their last bytes: how many lines'
-    output came through whole (the board counts no dropped bytes, as the emulator does)."""
+    output came through whole (the board counts no dropped bytes, as the emulator does). After
+    cleanup: the shell is in / (PROMPT_AT_ROOT)."""
     data = "".join(f"{line}\n" for line in linux_checks.PASTE_LINES).encode()
     if pacer is None:
         ser.write(data)
@@ -500,7 +502,7 @@ def paste(ser, pacer: vux_tool.Pacer | None) -> int:
     type_line(ser, "")
     type_line(ser, linux_checks.PASTE_DONE)
     out = linux_checks.without_kernel_lines(read_until(ser, linux_checks.PASTE_DONE_OUT, COMMAND_TIMEOUT))
-    read_until(ser, linux_checks.PROMPT, COMMAND_TIMEOUT, out[out.index(linux_checks.PASTE_DONE_OUT) :])
+    read_until(ser, linux_checks.PROMPT_AT_ROOT, COMMAND_TIMEOUT, out[out.index(linux_checks.PASTE_DONE_OUT) :])
     return sum(w in out for w in linux_checks.PASTE_WORDS)
 
 

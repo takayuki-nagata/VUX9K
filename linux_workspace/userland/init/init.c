@@ -8,12 +8,18 @@
 //   - devtmpfs on /dev (the kernel mounts it only for a root that is not an initramfs), the
 //     console on fds 0-2, proc on /proc, sysfs on /sys;
 //   - the SD card's FAT32 partition on /mnt/sd, once mmc has found the card (in the
-//     background, possibly after init has started: up to CARD_WAIT_MS);
+//     background, possibly after init has started: up to CARD_WAIT_MS), its files the login
+//     user's; the user's home on it (USER_HOME) created when it is missing, with SKEL's files;
+//   - what the login user needs of root's: the console's tty, the LEDs' brightness and trigger
+//     (chown), /proc/pagetypeinfo readable (the tests' probe; /proc/sys can't be chowned:
+//     drop_caches goes through vuxctl);
 //   - the login shell (-/bin/sh, which reads /etc/profile) on the console, in its own session
-//     with the console as its controlling tty, started again when it exits (after a pause if
-//     it lived less than a second: an exec that fails would loop);
-//   - the system monitor (SYSMON, linux_workspace/userland/sysmon/) beside the shell, in its own
-//     session on the console's output; started again RESTART_S later when it dies (a signal
+//     with the console as its controlling tty, as the login user USER_NAME (every id, no
+//     supplementary groups) in its home when that is on the card (else in /), started again
+//     when it exits (after a pause if it lived less than a second: an exec that fails would
+//     loop);
+//   - the system monitor (SYSMON, linux_workspace/userland/sysmon/) beside the shell, as root
+//     (its reclaim writes /proc/sys/vm/drop_caches), in its own session on the console's output; started again RESTART_S later when it dies (a signal
 //     other than SIGTERM or SIGINT, or a status other than 0), twice as late each time it
 //     dies within a minute (up to RESTART_MAX_S), not when it was stopped (`kill <pid>`: it
 //     ends with status 0); a missing SYSMON is skipped;
@@ -25,14 +31,19 @@
 //     that fails), the console drained, then the reboot system call.
 // Messages go to the console as "init: ..." lines. No stdio: see memprobe.
 
+#define _GNU_SOURCE
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <grp.h>
 #include <signal.h>
+#include <stdint.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mount.h>
 #include <sys/reboot.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <termios.h>
 #include <time.h>
@@ -41,6 +52,17 @@
 #define CARD_DEV "/dev/mmcblk0p1"
 #define CARD_DIR "/mnt/sd"
 #define CARD_WAIT_MS 5000
+// The login user (linux_workspace/buildroot/board/users.txt has the same name, ids and home;
+// sim/integration/linux_checks.py's USER, USER_ID, HOME and PROMPT follow them). vfat keeps no
+// owners: the mount's uid and gid make every file on the card the user's, fmask and dmask 0022
+// every file executable (the card's scripts) and writable by the user only
+#define USER_NAME "dev"
+#define USER_UID 1000
+#define USER_GID 1000
+#define USER_HOME CARD_DIR "/home/" USER_NAME
+#define CARD_OPTIONS "uid=1000,gid=1000,fmask=0022,dmask=0022"
+// The files a new home gets (board/post-build.sh): the regular files directly in it
+#define SKEL "/etc/skel"
 #define SHELL "/bin/sh"
 #define SYSMON "/usr/sbin/sysmon"
 // The first restart's delay, doubled after each end that came within RESTART_RESET_S of its
@@ -106,29 +128,176 @@ static void console_on_stdio(void) {
     }
 }
 
-static void mount_card(void) {
+// Whether the card is mounted
+static int mount_card(void) {
     struct stat st;
     unsigned long start = now_ms();
     while (stat(CARD_DEV, &st) < 0 || !S_ISBLK(st.st_mode)) {
         if (now_ms() - start >= CARD_WAIT_MS) {
             say("no card (" CARD_DEV ")", 0);
-            return;
+            return 0;
         }
         sleep_ms(100);
     }
-    if (mount(CARD_DEV, CARD_DIR, "vfat", 0, 0) < 0) {
+    if (mount(CARD_DEV, CARD_DIR, "vfat", 0, CARD_OPTIONS) < 0) {
         say(CARD_DEV " not mounted: ", strerror(errno));
-        return;
+        return 0;
     }
     say(CARD_DEV " mounted on " CARD_DIR, 0);
+    return 1;
+}
+
+// One record of getdents64 (the kernel's struct linux_dirent64): opendir/readdir would bring
+// libc's malloc into init, which stays in RAM for good
+struct dirent64_record {
+    uint64_t ino;
+    int64_t off;
+    unsigned short reclen;
+    unsigned char type;
+    char name[];
+};
+
+// from copied to the new file to (O_EXCL: never over a file that exists); 0, or -1 with errno
+static int copy_file(const char *from, const char *to) {
+    int in = open(from, O_RDONLY);
+    if (in < 0) {
+        return -1;
+    }
+    int out = open(to, O_WRONLY | O_CREAT | O_EXCL, 0644);
+    if (out < 0) {
+        int err = errno;
+        close(in);
+        errno = err;
+        return -1;
+    }
+    char buf[512];
+    ssize_t n;
+    int ret = 0;
+    while ((n = read(in, buf, sizeof buf)) > 0) {
+        for (ssize_t done = 0; done < n;) {
+            ssize_t w = write(out, buf + done, (size_t)(n - done));
+            if (w <= 0) {
+                n = -1;
+                break;
+            }
+            done += w;
+        }
+        if (n < 0) {
+            break;
+        }
+    }
+    if (n < 0) {
+        ret = -1;
+    }
+    int err = errno;
+    close(in);
+    if (close(out) < 0) {
+        ret = -1;
+    } else {
+        errno = err;
+    }
+    return ret;
+}
+
+// The login user's home on the card, when it has none: CARD_DIR/home and USER_HOME made, and
+// SKEL's regular files copied into it. A card from a PC or the stages has no home; an existing
+// one is left as it is. Only on the mounted card: the initramfs' empty USER_HOME, which
+// buildroot's mkusers makes under the mount point, is hidden while the card is mounted
+static void make_home(void) {
+    if (mkdir(CARD_DIR "/home", 0755) < 0 && errno != EEXIST) {
+        say("cannot create " CARD_DIR "/home: ", strerror(errno));
+        return;
+    }
+    if (mkdir(USER_HOME, 0755) < 0) {
+        if (errno != EEXIST) {
+            say("cannot create " USER_HOME ": ", strerror(errno));
+        }
+        return;
+    }
+    int skel = open(SKEL, O_RDONLY | O_DIRECTORY);
+    if (skel >= 0) {
+        // The records are 8-byte aligned in the buffer, as the kernel writes them
+        uint64_t buf[64];
+        long n;
+        while ((n = syscall(SYS_getdents64, skel, buf, sizeof buf)) > 0) {
+            for (long at = 0; at < n;) {
+                const struct dirent64_record *d = (const void *)((const char *)buf + at);
+                at += d->reclen;
+                char from[96], to[96];
+                size_t len = strlen(d->name);
+                if (d->type != DT_REG || len > sizeof from - sizeof SKEL - 1 ||
+                    len > sizeof to - sizeof USER_HOME - 1) {
+                    continue;
+                }
+                memcpy(from, SKEL "/", sizeof SKEL);
+                memcpy(from + sizeof SKEL, d->name, len + 1);
+                memcpy(to, USER_HOME "/", sizeof USER_HOME);
+                memcpy(to + sizeof USER_HOME, d->name, len + 1);
+                if (copy_file(from, to) < 0) {
+                    say(to, ": not copied");
+                }
+            }
+        }
+        close(skel);
+    }
+    say("created " USER_HOME, 0);
+}
+
+// What the login user needs of root's files: the console's tty (as login gives a user its
+// terminal: the shell's own descriptors are open already, but a program that opens the tty
+// again needs it), the LEDs' brightness and trigger (ledctl, sysmon's bar from the user's
+// sysmon, MicroPython's LED scripts), /proc/pagetypeinfo readable (0400 from the kernel; the
+// tests read it with the shell's builtins). The block devices stay root's (root dd), as
+// /proc/sys/vm/drop_caches does: /proc/sys refuses chown and chmod (proc_sys_setattr), so the
+// user drops the caches through vuxctl
+static void give_to_user(const char *path) {
+    if (chown(path, USER_UID, USER_GID) < 0 && errno != ENOENT) {
+        say("cannot give to " USER_NAME ": ", path);
+    }
+}
+
+static void user_files(void) {
+    give_to_user("/dev/console");
+    give_to_user("/dev/ttyLXU0");
+    // led0-led5 (the device tree's gpio-leds); up to led9, a step cap
+    char path[] = "/sys/class/leds/led0/brightness";
+    char *digit = path + sizeof "/sys/class/leds/led" - 1;
+    for (char c = '0'; c <= '9'; c++) {
+        *digit = c;
+        memcpy(digit + 1, "/brightness", sizeof "/brightness");
+        if (access(path, F_OK) < 0) {
+            continue;
+        }
+        give_to_user(path);
+        memcpy(digit + 1, "/trigger", sizeof "/trigger");
+        give_to_user(path);
+    }
+    if (chmod("/proc/pagetypeinfo", 0444) < 0 && errno != ENOENT) {
+        say("cannot chmod /proc/pagetypeinfo: ", strerror(errno));
+    }
+}
+
+// Whether the login user's home is on the card (a directory on another device than /'s):
+// without the card, USER_HOME is the initramfs' empty directory under the mount point (RAM,
+// lost at a reset), and the shell starts in / instead
+static int home_on_card(void) {
+    struct stat home, root;
+    return stat(USER_HOME, &home) == 0 && S_ISDIR(home.st_mode) && stat("/", &root) == 0 &&
+           home.st_dev != root.st_dev;
 }
 
 static pid_t start_shell(void) {
+    int in_home = home_on_card();
     pid_t pid = vfork();
     if (pid == 0) {
         static char *const argv[] = {"-sh", 0};
-        static char *const envp[] = {"HOME=/", "PATH=/sbin:/usr/sbin:/bin:/usr/bin", "SHELL=" SHELL,
-                                     "USER=root", "TERM=linux", 0};
+        static char *const envp[] = {"HOME=" USER_HOME,
+                                     "PATH=/sbin:/usr/sbin:/bin:/usr/bin",
+                                     "SHELL=" SHELL,
+                                     "USER=" USER_NAME,
+                                     "LOGNAME=" USER_NAME,
+                                     "TERM=linux",
+                                     0};
         // init ignores these; the shell and its programs must not (SIG_IGN survives execve,
         // as does the signal mask)
         signal(SIGINT, SIG_DFL);
@@ -144,6 +313,15 @@ static pid_t start_shell(void) {
             if (fd > 2) {
                 close(fd);
             }
+        }
+        // The login user in every id (the controlling tty taken as root above), without root's
+        // supplementary groups; never a root shell when that fails
+        if (setgroups(0, 0) < 0 || setgid(USER_GID) < 0 || setuid(USER_UID) < 0) {
+            write(2, "init: cannot become " USER_NAME "\n", sizeof "init: cannot become " USER_NAME "\n" - 1);
+            _exit(126);
+        }
+        if (!in_home || chdir(USER_HOME) < 0) {
+            chdir("/");
         }
         execve(SHELL, argv, envp);
         // No block of contiguous pages for busybox's copy, typically
@@ -297,7 +475,10 @@ int main(void) {
     if (mount("sysfs", "/sys", "sysfs", 0, 0) < 0) {
         say("/sys not mounted: ", strerror(errno));
     }
-    mount_card();
+    if (mount_card()) {
+        make_home();
+    }
+    user_files();
 
     // The signals init waits for stay blocked but in sigsuspend, which takes them atomically:
     // a flag is checked, then init sleeps, and a signal between the two still wakes it

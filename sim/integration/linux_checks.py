@@ -10,9 +10,28 @@ exec)."""
 import re
 from dataclasses import dataclass
 
+# The login user (linux_workspace/userland/init/init.c's USER_NAME, USER_UID and USER_HOME,
+# linux_workspace/buildroot/board/users.txt), whose shell init starts in its home on the card
+USER = "dev"
+USER_ID = 1000
+HOME = f"/mnt/sd/home/{USER}"
+# init's line when it creates the home (a card without one) with /etc/skel's files in it
+# (post-build.sh): the login shell's .profile, read after /etc/profile, and a sample script
+# (HELLO, which prints HELLO_OUT); PROFILE_MARKER, a line sim/emu/test_linux.py adds to it
+HOME_CREATED = f"init: created {HOME}"
+SKEL_FILES = (".profile", "hello.sh")
+HELLO = "./hello.sh"
+HELLO_OUT = f"Hello, {USER}! Your home is {HOME}, on the card."
+PROFILE_MARKER = "home-profile-read"
 # The login shell's prompt (/etc/profile's PS1, linux_workspace/buildroot/board/post-build.sh:
-# user@host:dir and # for root): user root, the host name vux9k, the working directory /
-PROMPT = "root@vux9k:/# "
+# user@host:dir, the home shown as ~, and $, # for root): the login user in its home. After a
+# `cd /` (CARD_CLEANUP: the shell's working directory on the card would keep it busy) the
+# directory is /: PROMPT_AT_ROOT. ROOT and its shell's prompt: vuxctl's root
+# (linux_workspace/userland/vuxctl/), a command as root, or without one a login shell in /root
+PROMPT = f"{USER}@vux9k:~$ "
+PROMPT_AT_ROOT = f"{USER}@vux9k:/$ "
+ROOT = "root"
+ROOT_PROMPT = "root@vux9k:~# "
 # A kernel message on the console: printk's timestamp (`[%5lu.%06lu] `) to the end of its line,
 # which can start anywhere in what the shell prints, in the middle of a command line's echo too
 # (random's `crng init done` at ~255 s of guest time, where the board's test on the emulator
@@ -63,17 +82,33 @@ BASE_COMMANDS = {
     # The SD card (mmc_spi on spi-vux9k-sd) and its MBR's FAT32 partition, which init mounts
     # (linux_workspace/userland/init/)
     "cat /proc/partitions": ("mmcblk0", "mmcblk0p1"),
-    # Without mount options, vfat's fmask is init's umask: every file executable (the card's
-    # scripts, docs/agents/linux.md, "Text tools and vi")
-    "cat /proc/mounts": ("/dev/mmcblk0p1 /mnt/sd vfat ", ",fmask=0022,"),
+    # init's mount options: the card's files the login user's, every one executable (fmask
+    # 0022: the card's scripts, docs/agents/linux.md, "Text tools and vi")
+    "cat /proc/mounts": ("/dev/mmcblk0p1 /mnt/sd vfat ", f",uid={USER_ID},gid={USER_ID},fmask=0022,dmask=0022,"),
     # The card's programs (make linux-dist's VUX9K/LINUX/BIN/) are on the login shell's PATH,
     # after the initramfs': this tree's own program memprobe (linux_workspace/userland/memprobe/:
     # the largest free block allocated, with a copy of itself in RAM), on the card only, by its
     # name and its path
     "echo $PATH": ("/mnt/sd/VUX9K/LINUX/BIN",),
-    # The rest of /etc/profile (linux_workspace/buildroot/board/post-build.sh); no cd, so the
-    # prompt's directory stays /
-    "echo $HOME $EDITOR $TERM": ("/mnt/sd vi vt100",),
+    # The rest of /etc/profile (linux_workspace/buildroot/board/post-build.sh) and init's
+    # environment for the login user: its home on the card, where its shell starts (PROMPT's
+    # ~), with what init copied from /etc/skel when it created it
+    "echo $HOME $EDITOR $TERM": (f"{HOME} vi vt100",),
+    "echo $USER $LOGNAME; pwd": (f"{USER} {USER}", f"\n{HOME}"),
+    "ls -a $HOME": SKEL_FILES,
+    # The shell and what it executes run as the login user in all ids, without supplementary
+    # groups (busybox has no setuid bit: package vux9k-vuxctl's PERMISSIONS); root's command
+    # as root
+    "cat /proc/self/status": (
+        f"Uid:\t{USER_ID}\t{USER_ID}\t{USER_ID}\t{USER_ID}",
+        f"Gid:\t{USER_ID}\t{USER_ID}\t{USER_ID}\t{USER_ID}",
+        "Groups:\t\r\n",
+    ),
+    f"{ROOT} cat /proc/self/status": ("Uid:\t0\t0\t0\t0", "Gid:\t0\t0\t0\t0"),
+    # What the login user may not do: drop the caches (vuxctl drop) or signal init (reboot);
+    # signal 0 checks the permission without sending one
+    "echo 1 >/proc/sys/vm/drop_caches": ("Permission denied",),
+    "kill -0 1": ("can't kill pid 1",),
     "memprobe": ("memprobe: MemFree ", "), allocated"),
     # The setuid helper (linux_workspace/userland/vuxctl/): its usage without arguments
     VUXCTL: (VUXCTL_USAGE,),
@@ -82,8 +117,9 @@ BASE_COMMANDS = {
     # A write to the card, read back by another command (the first's echo holds its text)
     f"echo sd-write-ok > {SD_TEST_FILE}; sync": (),
     f"cat {SD_TEST_FILE}": ("sd-write-ok",),
-    # The card's read speed (the command's time): 256 KB from the start of the card
-    "dd if=/dev/mmcblk0 of=/dev/null bs=4096 count=64": ("64+0 records in",),
+    # The card's read speed (the command's time): 256 KB from the start of the card, as root
+    # (the block device is root's)
+    f"{ROOT} dd if=/dev/mmcblk0 of=/dev/null bs=4096 count=64": ("64+0 records in",),
 }
 # MicroPython on the card (docs/agents/linux.md, "MicroPython"), run by its launcher PYTHON (the
 # card's script python, which executes MPY with its arguments): its modules extracted from the
@@ -237,9 +273,10 @@ LED_COMMANDS = {
     "cat /sys/class/leds/led0/trigger": ("[heartbeat]",),
     "cat /sys/class/leds/led5/trigger": ("[mmc0]",),
     # The system monitor (linux_workspace/userland/sysmon/), which init started at boot, and a
-    # second one for two intervals: the first holds the button's line, so this one has none
+    # second one for two intervals: the first holds the button's line, so this one has none.
+    # The login user's, so without its reclaim (-r 0): it can't write drop_caches
     "ps": (SYSMON,),
-    "sysmon -m mem -i 200 -n 2 -v": (
+    "sysmon -m mem -i 200 -n 2 -v -r 0": (
         "sysmon: no button",
         "sysmon: mode mem",
         "sysmon: mem ",
@@ -427,14 +464,27 @@ PASTE_DONE_OUT = "pastedone"
 # What the board's test does to its card after COMMANDS and VI_SESSIONS: the files removed and
 # the card unmounted, so the FAT's dirty bit is clear when the bitstream is loaded again (the
 # emulator's card is thrown away: sim/emu/test_linux.py checks it with the first and second
-# stage after an umount; the extracted PYLIB/ stays, as PYLIB.TAR does). Three rm lines: one
-# would reach the console's 80 columns with the prompt
+# stage after an umount; the extracted PYLIB/ stays, as PYLIB.TAR does, and the login user's
+# home). Three rm lines: one would reach the console's 80 columns with the prompt. The umount
+# as root (the login user may not), after a cd out of the home on the card, whose working
+# directory would keep it busy: the prompt is PROMPT_AT_ROOT from CARD_CD on (cleanup_prompts)
+CARD_CD = "cd /"
+CARD_UMOUNT = f"{ROOT} umount /mnt/sd"
 CARD_CLEANUP = (
     f"rm -r {SD_TEST_FILE} {TOOLS_DIR}",
     f"rm {MPY_ARGS_PY} {MPY_LED_PY} {MPY_HEAP_PY}",
     f"rm {VI_FILE}; sync",
-    "umount /mnt/sd",
+    CARD_CD,
+    CARD_UMOUNT,
 )
+
+
+def cleanup_prompts() -> list[tuple[str, str]]:
+    """CARD_CLEANUP's commands, each with the prompt after it."""
+    cd = CARD_CLEANUP.index(CARD_CD)
+    return [(cmd, PROMPT_AT_ROOT if k >= cd else PROMPT) for k, cmd in enumerate(CARD_CLEANUP)]
+
+
 # The mount table, read with the shell's builtins (umount's own exec can fail with only the
 # kernel's report on the console); the card is unmounted when its output lacks CARD_MOUNTED
 MOUNTS_PROBE = "exec 3</proc/mounts;while read l <&3;do echo $l;done;exec 3<&-"
@@ -531,12 +581,13 @@ def parse_meminfo(text: str) -> dict[str, int]:
     return out
 
 
-# /proc/pagetypeinfo (mode 0400, and this shell is root) read the same way: the free blocks per
-# order on each migratetype's free list (parse_pagetypeinfo). The allocator takes a block of the
-# allocation's own migratetype first, the smallest that fits, and falls back to another type's
-# only when its own lists have none (mm/page_alloc.c, `__rmqueue`), so buddyinfo's sum over the
-# types doesn't say which block an exec of busybox will take. Only the emulator's test types
-# it: with PROMPT it passes 80 columns, and hush's line editor wraps it (a CR LF in the echo)
+# /proc/pagetypeinfo (mode 0400 from the kernel; init makes it 0444 for the login user) read
+# the same way: the free blocks per order on each migratetype's free list (parse_pagetypeinfo).
+# The allocator takes a block of the allocation's own migratetype first, the smallest that fits,
+# and falls back to another type's only when its own lists have none (mm/page_alloc.c,
+# `__rmqueue`), so buddyinfo's sum over the types doesn't say which block an exec of busybox
+# will take. Only the emulator's test types it: with PROMPT it passes 80 columns, and hush's line
+# editor wraps it (a CR LF in the echo)
 PAGETYPEINFO_PROBE = "exec 3</proc/pagetypeinfo;while read l <&3;do echo $l;done;exec 3<&-"
 
 

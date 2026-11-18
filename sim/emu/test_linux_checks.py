@@ -407,3 +407,46 @@ def test_launcher_logic(tmp_path):
     assert r.stderr.splitlines()[-1] == linux_checks.PYTHON_KEPT, r
     assert linux_checks.launcher_saw(r.stderr) == [1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1]
     assert not dropped
+
+
+INIT_C = os.path.join(REPO_ROOT, "linux_workspace", "userland", "init", "init.c")
+USERS_TXT = os.path.join(REPO_ROOT, "linux_workspace", "buildroot", "board", "users.txt")
+
+
+def test_login_user_is_linux_checks():
+    """The login user is one in init.c (its USER_* constants and the card's mount options),
+    buildroot's users table and linux_checks (USER, USER_ID, HOME, the prompts); /etc/skel's
+    files (post-build.sh) are SKEL_FILES, the sample script prints HELLO_OUT; CARD_CLEANUP's
+    prompts change at its cd."""
+    with open(INIT_C) as f:
+        init = f.read()
+
+    def define(name: str) -> str:
+        m = re.search(rf"^#define {name} (.+)$", init, re.M)
+        assert m, name
+        return m.group(1)
+
+    uid = linux_checks.USER_ID
+    assert define("USER_NAME") == f'"{linux_checks.USER}"'
+    assert define("USER_UID") == define("USER_GID") == str(uid)
+    assert define("USER_HOME") == 'CARD_DIR "/home/" USER_NAME' and define("CARD_DIR") == '"/mnt/sd"'
+    assert define("CARD_OPTIONS") == f'"uid={uid},gid={uid},fmask=0022,dmask=0022"'
+    with open(USERS_TXT) as f:
+        users = [ln.split() for ln in f if ln.strip() and not ln.startswith("#")]
+    assert [u[:6] for u in users] == [
+        [linux_checks.USER, str(uid), linux_checks.USER, str(uid), "*", linux_checks.HOME]
+    ]
+    assert linux_checks.HOME == f"/mnt/sd/home/{linux_checks.USER}"
+    assert linux_checks.PROMPT == f"{linux_checks.USER}@{linux_checks.HOSTNAME}:~$ "
+    assert linux_checks.PROMPT_AT_ROOT == f"{linux_checks.USER}@{linux_checks.HOSTNAME}:/$ "
+    with open(POST_BUILD) as f:
+        post = f.read()
+    assert tuple(re.findall(r'^cat > "\$1/etc/skel/([^"]+)"', post, re.M)) == linux_checks.SKEL_FILES
+    hello = re.search(r'^echo "(Hello, [^"]*)"$', post, re.M)
+    assert hello, "no echo in the sample script"
+    said = hello.group(1).replace("$USER", linux_checks.USER).replace("$HOME", linux_checks.HOME)
+    assert said == linux_checks.HELLO_OUT and linux_checks.HELLO == f"./{linux_checks.SKEL_FILES[1]}"
+    prompts = linux_checks.cleanup_prompts()
+    cd = linux_checks.CARD_CLEANUP.index(linux_checks.CARD_CD)
+    assert [p for _, p in prompts] == [linux_checks.PROMPT] * cd + [linux_checks.PROMPT_AT_ROOT] * (len(prompts) - cd)
+    assert prompts[-1][0] == linux_checks.CARD_UMOUNT

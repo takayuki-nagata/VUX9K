@@ -170,8 +170,8 @@ class ShellPort:
     """A port that answers hw_linux.boot as the second stage and the kernel would: the second
     stage's prompt, `linux` with linux_line and the console up to the shell's prompt, and
     each command line with its echo (each write's as it comes, as busybox's line editing
-    echoes keys), its reply from replies and the prompt; MicroPython's REPL (repl, the line
-    and its value, Ctrl-D back to the shell)."""
+    echoes keys), its reply from replies and the prompt (PROMPT_AT_ROOT from a `cd /` on);
+    MicroPython's REPL (repl, the line and its value, Ctrl-D back to the shell)."""
 
     def __init__(self, linux_line: str, console: str, replies: dict[str, str], repl: str = "MicroPython v1.29.0"):
         import linux_checks
@@ -179,6 +179,7 @@ class ShellPort:
         self.linux_line, self.console, self.replies, self.repl_banner = linux_line, console, replies, repl
         self.repl_cmd = linux_checks.MPY_REPL
         self.prompt = linux_checks.PROMPT
+        self.cd, self.prompt_at_root = linux_checks.CARD_CD, linux_checks.PROMPT_AT_ROOT
         self.out = b"s2> "
         self.typed = b""
         self.shell = False
@@ -202,6 +203,8 @@ class ShellPort:
                 self.out += f"\r\n{self.repl_banner} on 2026-11-16; linux\r\n>>> ".encode()
                 self.repl = True
             else:
+                if line == self.cd:
+                    self.prompt = self.prompt_at_root
                 self.out += f"\r\n{self.replies.get(line, '')}{self.prompt}".encode()
 
     def flush(self):
@@ -545,14 +548,15 @@ def test_linux_script_skips_kernel_lines(monkeypatch, capsys):
 
 
 class PastePort:
-    """A shell that runs `echo WORD` lines (the backslashes gone) and loses the bytes of every
-    write longer than keep (the RX FIFO overrun of a paste sent at once)."""
+    """A shell in / (after the cleanup) that runs `echo WORD` lines (the backslashes gone) and
+    loses the bytes of every write longer than keep (the RX FIFO overrun of a paste sent at
+    once)."""
 
     def __init__(self, keep: int):
         import linux_checks
 
         self.keep = keep
-        self.prompt = linux_checks.PROMPT
+        self.prompt = linux_checks.PROMPT_AT_ROOT
         self.out = b""
         self.typed = b""
 

@@ -77,6 +77,8 @@ DTB = os.path.join(LINUX_DIR, "vux9k.dtb")
 LINUX_DIST = os.path.join(REPO_ROOT, "build", "linux-dist")
 EMU = os.environ.get("VUX9K_EMU_BIN") or os.path.join(REPO_ROOT, "build", "emu", "target", "release", "vux9k-emu")
 PROMPT = linux_checks.PROMPT.encode()
+# The prompt once the shell has left its home on the card (cd /: before the card's umount)
+PROMPT_AT_ROOT = linux_checks.PROMPT_AT_ROOT
 # Upper bounds, not measurements (test_record_measurements prints those): the boot to the
 # prompt took ~224M cycles and a command that executes busybox ~15M (2026-11-01); the second
 # stage reads the 3.2 MB Image at ~70 cycles a byte, ~230M (2026-11-07)
@@ -122,7 +124,10 @@ BUSYBOX_ORDER = linux_checks.BUSYBOX_ORDER
 RECLAIM_EVERY = linux_checks.SYSMON_RECLAIM_EVERY
 # 2 x 1 MB from the card, other blocks than the commands' reads before (the spike, 2026-11-15:
 # the largest free block order 5 after them, Cached ~1,100 kB)
-RECLAIM_READS = tuple(f"dd if=/dev/mmcblk0 of=/dev/null bs=4096 count=256 skip={s}" for s in (512, 768))
+# (as root: the block device is root's)
+RECLAIM_READS = tuple(
+    f"{linux_checks.ROOT} dd if=/dev/mmcblk0 of=/dev/null bs=4096 count=256 skip={s}" for s in (512, 768)
+)
 # The processes that hold the free blocks of BUSYBOX_ORDER and up that the reads left (each a
 # copy of busybox, one such block), at most
 RECLAIM_HOLDERS = 12
@@ -314,6 +319,32 @@ def test_os_release_version(linux):
     assert release.get("VERSION_ID") == describe, out
     assert release.get("PRETTY_NAME") == f"VUX9K Linux {describe}", out
     assert f"VUX9K Linux {describe} (" in linux.boot, linux.boot[-1000:]
+
+
+# /proc/self/status read with the shell's builtins (echo collapses its tabs): the shell's own
+# ids, without an exec
+STATUS_PROBE = "exec 3</proc/self/status;while read l <&3;do echo $l;done;exec 3<&-"
+
+
+def test_root_shell(linux):
+    """root without a command (vuxctl, linux_workspace/userland/vuxctl/): a login shell as root
+    in /root, its prompt linux_checks.ROOT_PROMPT (the profile's PS1 takes the user from USER,
+    HOME /root shown as ~), whose /proc/self/status shows root in every id; exit gives the
+    login user's shell back. The root shell is a second busybox beside the login shell: it
+    waits for its block first."""
+    assert wait_large(linux), f"no free block of order {BUSYBOX_ORDER} for root's shell"
+    try:
+        out = command(linux, linux_checks.ROOT, linux_checks.ROOT_PROMPT)
+        assert not any(e in out for e in EXEC_FAILED), out[-1500:]
+        out = command(linux, STATUS_PROBE, linux_checks.ROOT_PROMPT)
+        assert "Uid: 0 0 0 0" in out and "Gid: 0 0 0 0" in out, out
+    finally:
+        # Back to the login user's shell (were root's shell missing, this exit ends the login
+        # shell, which init starts again: the same prompt)
+        command(linux, "exit")
+    out = command(linux, STATUS_PROBE)
+    uid = linux_checks.USER_ID
+    assert f"Uid: {uid} {uid} {uid} {uid}" in out, out
 
 
 EXEC_FAILED = ("page allocation failure", "Unable to allocate RAM")
@@ -655,7 +686,7 @@ def test_exec_after_card_reads(linux):
     has no compaction), and busybox must still find a block for its copy (docs/agents/linux.md,
     "Memory budget")."""
     for k in range(1, READS + 1):
-        command(linux, f"dd if=/dev/mmcblk0 of=/dev/null bs=4096 count=64 skip={64 * k}")
+        command(linux, f"{linux_checks.ROOT} dd if=/dev/mmcblk0 of=/dev/null bs=4096 count=64 skip={64 * k}")
         out = command(linux, "ls /")
         assert not any(e in out for e in EXEC_FAILED), f"after read {k}: {out[:300]}"
 
@@ -781,16 +812,16 @@ def test_sysmon(linux):
     press_button(soc, hold_ms=500, after_ms=500)
     wait_console(linux, "sysmon: mode load", mark)
 
-    # Killed by a signal: init starts it again, a new process
+    # Killed by a signal (as root: init's sysmon is root's): init starts it again, a new process
     mark = len(soc.uart_received())
-    command(linux, f"kill -SEGV {pid}")
+    command(linux, f"{linux_checks.ROOT} kill -SEGV {pid}")
     wait_console(linux, f"init: {linux_checks.SYSMON_PATH} killed by signal 11", mark)
     wait_console(linux, "sysmon: mode cpu", mark)
     pid2 = sysmon_pid(linux)
     assert pid2 != pid
     # Stopped: its LEDs off, and init leaves it stopped
     mark = len(soc.uart_received())
-    command(linux, f"kill {pid2}")
+    command(linux, f"{linux_checks.ROOT} kill {pid2}")
     wait_console(linux, f"init: {linux_checks.SYSMON_PATH} stopped", mark)
     assert soc.leds & BAR == 0, hex(soc.leds)
     soc.run(ms(6000))
@@ -815,7 +846,7 @@ def test_page_cache_reclaim(linux):
     start."""
     soc = linux.soc
     mark = len(soc.uart_received())
-    command(linux, f"kill {sysmon_pid(linux)}")
+    command(linux, f"{linux_checks.ROOT} kill {sysmon_pid(linux)}")
     wait_console(linux, "sysmon: stopped", mark)
     holders: list[int] = []
     # From here on a failure still leaves the sleepers killed and a sysmon running, for the
@@ -991,18 +1022,26 @@ def test_reboot(linux):
     assert "hello-vux9k" in command(linux, "echo hello-vux9k")
 
 
+def umount_card(linux: Booted) -> None:
+    """The card unmounted as CARD_CLEANUP does: the shell out of its home on the card (cd /,
+    PROMPT_AT_ROOT after it), then root's umount, an exec of busybox after a wait for its
+    block."""
+    assert wait_large(linux), f"no free block of order {BUSYBOX_ORDER} for umount's exec"
+    command(linux, linux_checks.CARD_CD, PROMPT_AT_ROOT)
+    out = command(linux, linux_checks.CARD_UMOUNT, PROMPT_AT_ROOT)
+    assert not any(e in out for e in ("umount:", "vuxctl:", *EXEC_FAILED)), out
+
+
 def test_card_after_linux(linux, tmp_path):
     """The card as Linux leaves it after the commands' write (linux_checks.SD_TEST_FILE), vi's
     (linux_checks.VI_FILE, its LF lines, read with mtools when the host has them) and an
     umount: fsck.fat finds nothing wrong (dosfstools, which CI's job has), and the first stage
     boots the second stage from it, which reads the file Linux wrote: the stages' FAT32 and
     Linux's vfat share the card. umount is an exec of busybox: it waits for its block (sysmon's
-    reclaim) first."""
-    assert wait_large(linux), f"no free block of order {BUSYBOX_ORDER} for umount's exec"
-    out = command(linux, "umount /mnt/sd")
-    assert "umount:" not in out and not any(e in out for e in EXEC_FAILED), out
+    reclaim) first (umount_card)."""
+    umount_card(linux)
     # Unmounted indeed (linux_checks.MOUNTS_PROBE)
-    mounts = command(linux, linux_checks.MOUNTS_PROBE)
+    mounts = command(linux, linux_checks.MOUNTS_PROBE, PROMPT_AT_ROOT)
     assert "/proc proc" in mounts and linux_checks.CARD_MOUNTED not in mounts, mounts
     image = linux.soc.sd_image()
     path = tmp_path / "card.img"
@@ -1025,7 +1064,8 @@ def paste(linux: Booted, pacer: vux_tool.Pacer | None) -> tuple[int, int]:
     """linux_checks.PASTE_LINES at the shell, back to back at 115200 baud (pacer None) or as
     the monitor sends them (tools/vux_tool.py's Pacer, on the emulator's clock), then
     PASTE_DONE once they have reached the UART; the bytes the RX FIFO dropped meanwhile, and
-    how many lines' output came through whole."""
+    how many lines' output came through whole. The shell is in / (test_card_after_linux's
+    umount before it): PROMPT_AT_ROOT."""
     soc = linux.soc
     data = "".join(f"{line}\n" for line in linux_checks.PASTE_LINES).encode()
     dropped = soc.uart_rx_dropped
@@ -1047,7 +1087,7 @@ def paste(linux: Booted, pacer: vux_tool.Pacer | None) -> tuple[int, int]:
     soc.run(ms(20))  # the driver's next poll
     soc.uart_send(f"{linux_checks.PASTE_DONE}\n".encode())
     out = wait_for(soc, linux_checks.PASTE_DONE_OUT.encode(), COMMAND_CYCLES, start)
-    wait_for(soc, PROMPT, COMMAND_CYCLES, start + len(out))
+    wait_for(soc, PROMPT_AT_ROOT.encode(), COMMAND_CYCLES, start + len(out))
     return soc.uart_rx_dropped - dropped, sum(w in out for w in linux_checks.PASTE_WORDS)
 
 
@@ -1088,7 +1128,7 @@ def test_card_with_read_waits():
     for line in (
         "ls /mnt/sd/VUX9K",
         "/mnt/sd/VUX9K/LINUX/BIN/memprobe",
-        "dd if=/dev/mmcblk0 of=/dev/null bs=4096 count=64",
+        f"{linux_checks.ROOT} dd if=/dev/mmcblk0 of=/dev/null bs=4096 count=64",
     ):
         out = command(linux, line)
         assert not linux_checks.missing(out, linux_checks.BASE_COMMANDS[line]), out
@@ -1107,10 +1147,10 @@ def test_card_with_read_waits():
     out = run(f"echo sd-write-ok > {linux_checks.SD_TEST_FILE}; sync")
     assert b"sd-write-ok\n" in linux.soc.sd_image(), out
     # A line shorter than the console's 80 columns with the prompt (linux_checks, TOOL_COMMANDS):
-    # the device in a shell variable
+    # the device in a shell variable; as root, whose block device it is
     blocks = REF_SECTORS // 8
     command(linux, "d=/dev/mmcblk0")
-    copy = f"dd if=$d of=$d bs=4096 count={blocks} skip={src // 8} seek={src // 8 + blocks}"
+    copy = f"{linux_checks.ROOT} dd if=$d of=$d bs=4096 count={blocks} skip={src // 8} seek={src // 8 + blocks}"
     assert len(copy) + len(linux_checks.PROMPT) < 80, copy
     out = run(copy)
     assert f"{blocks}+0 records out" in out, out
@@ -1159,9 +1199,7 @@ def test_pylib_extraction():
     assert linux_checks.PYLIB_EXTRACTED + version in linux.boot, linux.boot[-1500:]
     out = command(linux, f"ls {linux_checks.MPY_LIB}")
     assert not linux_checks.missing(out, modules), out
-    assert wait_large(linux), f"no free block of order {BUSYBOX_ORDER} for umount's exec"
-    out = command(linux, "umount /mnt/sd")
-    assert "umount:" not in out and not any(e in out for e in EXEC_FAILED), out
+    umount_card(linux)
 
     linux = booted(linux.soc.sd_image(), labels[2])
     assert "pylib:" not in linux.boot, linux.boot[-1500:]
@@ -1200,6 +1238,32 @@ def test_pylib_extraction():
     command(linux, f"rm /mnt/sd/{linux_checks.PYLIB_VER}")
     out = command(linux, pylib)
     assert "pylib:" not in out and "pylib-done" in out, out
+
+
+def test_home_creation():
+    """The login user's home on the card (linux_workspace/userland/init/init.c): two boots
+    (load_linux). A card without it: init creates it with /etc/skel's files (linux_checks.
+    HOME_CREATED), the shell starts there (PROMPT's ~), and the sample script runs from it. A
+    line added to its .profile, the card unmounted (as CARD_CLEANUP does), the same card again:
+    the home is kept (no HOME_CREATED) and the login shell reads its .profile."""
+    image, dtb = linux_files()
+    linux = boot_direct(image, dtb, how="home: created")
+    assert linux_checks.HOME_CREATED in linux.boot, linux.boot[-1500:]
+    assert not linux_checks.missing(linux.boot, linux_checks.BOOT_LINES), linux.boot[-2000:]
+    out = command(linux, f"ls -a {linux_checks.HOME}")
+    assert not linux_checks.missing(out, linux_checks.SKEL_FILES), out
+    assert wait_large(linux), f"no free block of order {BUSYBOX_ORDER} for the sample script"
+    out = command(linux, linux_checks.HELLO)
+    assert linux_checks.HELLO_OUT in out, out
+    command(linux, f"echo 'echo {linux_checks.PROFILE_MARKER}' >>$HOME/.profile")
+    umount_card(linux)
+
+    linux = boot_direct(image, dtb, sd=linux.soc.sd_image(), how="home: kept")
+    assert linux_checks.HOME_CREATED not in linux.boot, linux.boot[-1500:]
+    # The marker's line itself, not the echo of the command that wrote it (another boot)
+    assert f"\n{linux_checks.PROFILE_MARKER}" in linux.boot, linux.boot[-1500:]
+    out = command(linux, "pwd")
+    assert f"\n{linux_checks.HOME}" in out, out
 
 
 def run_board_script(tmp_path, stall: bool = False) -> None:
