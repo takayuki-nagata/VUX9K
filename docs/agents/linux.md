@@ -290,19 +290,34 @@ together (sync-points.md).
   takes a page of its own (`page_symlink`), 4 KB of RAM for good per link (busybox's applet
   links each cost one); the cpio keeps hard links (rsync `-H`, newc) and the kernel's
   unpacking links them (`init/initramfs.c`, `maybe_link`). No stdio, no `opendir`/`readdir`
-  (malloc) and no `execvp`: with them it was 23,688 B, against init's ~13 KB.
+  (malloc), no `execvp`, no libc `setgroups` and no `strerror` (its ~3 KB of messages: a few
+  common errors in its words, others by number). **uClibc's `setgroups` costs ~14 KB** on
+  riscv32: without `setgroups32` its 32-bit path checks the size against
+  `sysconf(_SC_NGROUPS_MAX)` and copies the list into a malloc'd array, and `sysconf`'s object
+  counts processors with `opendir` and `config_read` (fopen, fgets: stdio and its 8 KB of
+  buffers, `_fixed_buffers`), so all of that is linked. `setgroups(0, 0)` alone kept vuxctl at
+  23.5 KB and grew init from ~13 KB to 27.7 KB; vuxctl and init call the system call
+  (`syscall(SYS_setgroups, 0, 0)`), which takes an empty list as it is. Before using a libc
+  function in them, check what its object pulls in (`nm` of the ELF, `.gdb`, for
+  `_stdio_*`/`malloc`/`sysconf`): each KB of the initramfs costs ~0.16M cycles of the kernel's
+  unpacking at every boot (the emulator).
 - **buildroot installs busybox setuid root** (`busybox.mk`'s `BUSYBOX_PERMISSIONS`, 4755)
   while busybox's `FEATURE_SUID` is off, so every applet ran with the effective id root, dev's
-  shell included: a user that is root in all but name. `vux9k-vuxctl`'s PERMISSIONS set
-  `/bin/busybox` back to 755. That works by **order**: buildroot evaluates its own
-  `package/*/*.mk` before an external tree's, each package appends its PERMISSIONS to the table
-  as it is evaluated, and makedevs applies the table's lines in order, so the later line wins.
+  shell included: a user that is root in all but name. The tree's device table
+  (`board/device_table.txt`, in `BR2_ROOTFS_DEVICE_TABLE` after buildroot's
+  `system/device_table.txt`) sets `/bin/busybox` back to 755. That works by **order**:
+  `fs/common.mk` writes every package's PERMISSIONS into the full table first and the device
+  tables after them, and makedevs applies the table's lines in order, so the later line wins,
+  whatever packages are enabled (the override once lived in `vux9k-vuxctl`'s PERMISSIONS: with
+  that package disabled, busybox was setuid root again).
   `linux_checks.BASE_COMMANDS` checks it: `cat /proc/self/status` shows `Uid: 1000` in all four
   ids and no groups, `root cat /proc/self/status` 0.
 - **What init gives the user** (`user_files`): `/dev/console` and `/dev/ttyLXU0` (chown, as
   login gives a user its terminal: the shell's descriptors are open already, a program that
-  opens the tty again needs it), every `/sys/class/leds/led*/brightness` and `trigger` (ledctl,
-  LED.PY, a user's sysmon's bar), `/proc/pagetypeinfo` 0444 (0400 from the kernel; procfs keeps
+  opens the tty again needs it), `/sys/class/leds/led0`-`led5`'s `brightness` and `trigger`
+  (the device tree's LEDs only, each directory opened once and its files chowned through it
+  with `fchownat`: sysfs' path walks, failed ones too, were part of the ~5M cycles `user_files`
+  and the shell's start in the home measured; ledctl, LED.PY, a user's sysmon's bar), `/proc/pagetypeinfo` 0444 (0400 from the kernel; procfs keeps
   a chmod, `proc_setattr`; the tests' builtin probe). The block devices stay root's (`root dd`).
   **`/proc/sys` can't be given**: `proc_sys_setattr` refuses chown and chmod, so
   `drop_caches` goes through `vuxctl drop`, and init's sysmon stays root (a user's sysmon says

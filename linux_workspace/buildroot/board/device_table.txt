@@ -1,0 +1,12 @@
+# Copyright (c) 2026 Takayuki Nagata
+# SPDX-License-Identifier: MIT
+
+# buildroot's permission table of this tree (BR2_ROOTFS_DEVICE_TABLE, after buildroot's own
+# system/device_table.txt; package/makedevs/README has the format). busybox without the setuid
+# bit buildroot's busybox.mk gives it (BUSYBOX_PERMISSIONS, 4755): with it, and busybox's
+# FEATURE_SUID off, every applet ran with the effective id root, the login user's shell too
+# (docs/agents/linux.md, "Users and root"). makedevs applies the full table's lines in order and
+# the later line wins; fs/common.mk writes every package's PERMISSIONS first, then the device
+# tables, so this holds whatever packages are enabled.
+# <name>	<type>	<mode>	<uid>	<gid>	<major>	<minor>	<start>	<inc>	<count>
+/bin/busybox	f	755	0	0	-	-	-	-	-

@@ -23,14 +23,17 @@
 //                                          session, stdin /dev/null, its output on the console
 //                                          (sysmon's reclaim writes drop_caches)
 // Anything else prints the usage, status 2. No stdio: see memprobe. Nor libc's opendir/readdir
-// (with malloc behind them) or execvp: with them vuxctl was 23,688 B against init's ~13 KB, in
-// the initramfs (RAM for good) and copied whole at each exec; /proc is read with getdents64
-// and the PATH walked here.
+// (with malloc behind them), execvp, setgroups or strerror: vuxctl is in the initramfs (RAM for
+// good) and copied whole at each exec. /proc is read with getdents64 and the PATH walked here.
+// uClibc's setgroups on a 32-bit target without setgroups32 (riscv32) copies the list into a
+// malloc'd array after a check against sysconf(_SC_NGROUPS_MAX), and sysconf's object counts
+// processors with opendir and with config_read, i.e. fopen and stdio's buffers: setgroups(0, 0)
+// alone made vuxctl 23.5 KB. The system call takes an empty list as it is. strerror's table
+// is ~3 KB of messages: errors say a few common ones and a number otherwise (error_text).
 
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
-#include <grp.h>
 #include <signal.h>
 #include <stdint.h>
 #include <string.h>
@@ -68,6 +71,40 @@ static void put(int fd, const char *a, const char *b, const char *c) {
     }
 }
 
+// errno's text: the errors vuxctl meets in practice in strerror's words, others by number
+// (errno.h's names: 13 is EACCES)
+// buf: 18 bytes ("error " and up to 10 digits)
+static const char *error_text(int err, char *buf) {
+    switch (err) {
+    case EPERM:
+        return "Operation not permitted";
+    case ENOENT:
+        return "No such file or directory";
+    case EACCES:
+        return "Permission denied";
+    case ENOEXEC:
+        return "Exec format error";
+    case ENOMEM:
+        return "Cannot allocate memory";
+    }
+    char *p = buf + 17;
+    *p = 0;
+    unsigned n = (unsigned)err;
+    do {
+        *--p = (char)('0' + n % 10);
+        n /= 10;
+    } while (n);
+    memcpy(p - 6, "error ", 6);
+    return p - 6;
+}
+
+// "a: b: errno's text" on stderr
+static void put_error(const char *a, const char *b) {
+    char num[18];
+    put(2, a, b, ": ");
+    put(2, error_text(errno, num), "\n", 0);
+}
+
 static int usage(void) {
     write(2, USAGE, sizeof USAGE - 1);
     return 2;
@@ -75,8 +112,7 @@ static int usage(void) {
 
 // A failure on stderr: "vuxctl: WHAT: the error", status 1
 static int fail(const char *what) {
-    put(2, "vuxctl: ", what, ": ");
-    put(2, strerror(errno), "\n", 0);
+    put_error("vuxctl: ", what);
     return 1;
 }
 
@@ -87,9 +123,10 @@ static void sleep_ms(long ms) {
 }
 
 // Root in all three ids and no supplementary groups: what follows (a shell, a command, sysmon)
-// runs as root, not as the caller with root's effective id only
+// runs as root, not as the caller with root's effective id only. setgroups by its system call:
+// libc's brings stdio and malloc (above)
 static int become_root(void) {
-    if (setgroups(0, 0) < 0 || setgid(0) < 0 || setuid(0) < 0) {
+    if (syscall(SYS_setgroups, 0, 0) < 0 || setgid(0) < 0 || setuid(0) < 0) {
         return fail("cannot become root");
     }
     return 0;
@@ -156,8 +193,7 @@ static int root(char **argv) {
     }
     if (argv[0]) {
         exec_path(argv);
-        put(2, "root: ", argv[0], ": ");
-        put(2, strerror(errno), "\n", 0);
+        put_error("root: ", argv[0]);
         return 127;
     }
     // A login shell (it reads /etc/profile), root's own HOME and names; TERM and PATH kept
@@ -178,8 +214,7 @@ static int root(char **argv) {
         chdir("/");
     }
     execve(SHELL, shell_argv, env);
-    put(2, "root: ", SHELL, ": ");
-    put(2, strerror(errno), "\n", 0);
+    put_error("root: ", SHELL);
     return 127;
 }
 

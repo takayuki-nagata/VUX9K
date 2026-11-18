@@ -35,7 +35,6 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <grp.h>
 #include <signal.h>
 #include <stdint.h>
 #include <string.h>
@@ -66,6 +65,10 @@
 #define SKEL "/etc/skel"
 #define SHELL "/bin/sh"
 #define SYSMON "/usr/sbin/sysmon"
+// The LED class and its LEDs, led0 to led<LED_COUNT - 1> (linux_workspace/dts/vux9k.dts's
+// gpio-leds: led0-led5)
+#define LEDS_DIR "/sys/class/leds"
+#define LED_COUNT 6
 // The first restart's delay, doubled after each end that came within RESTART_RESET_S of its
 // start (an exec that fails, a program that can't run here), up to RESTART_MAX_S
 #define RESTART_S 5
@@ -272,21 +275,38 @@ static void give_to_user(const char *path) {
     }
 }
 
+// The LED's file leaf in the LED's directory led (ledN: the class's links), by fchownat: one
+// short walk instead of the whole path's, through sysfs' links, for each file
+static void give_led_file(int led, const char *name, const char *leaf) {
+    if (fchownat(led, leaf, USER_UID, USER_GID, 0) < 0 && errno != ENOENT) {
+        char path[48] = LEDS_DIR "/";
+        size_t n = sizeof LEDS_DIR;
+        memcpy(path + n, name, 4);
+        path[n + 4] = '/';
+        memcpy(path + n + 5, leaf, strlen(leaf) + 1);
+        say("cannot give to " USER_NAME ": ", path);
+    }
+}
+
 static void user_files(void) {
     give_to_user("/dev/console");
     give_to_user("/dev/ttyLXU0");
-    // led0-led5 (the device tree's gpio-leds); up to led9, a step cap
-    char path[] = "/sys/class/leds/led0/brightness";
-    char *digit = path + sizeof "/sys/class/leds/led" - 1;
-    for (char c = '0'; c <= '9'; c++) {
-        *digit = c;
-        memcpy(digit + 1, "/brightness", sizeof "/brightness");
-        if (access(path, F_OK) < 0) {
+    // The device tree's LEDs only (a walk to one that doesn't exist costs as much as one that
+    // does), each directory opened once from the class's, its two files chowned through it
+    int leds = open(LEDS_DIR, O_RDONLY | O_DIRECTORY);
+    for (int i = 0; leds >= 0 && i < LED_COUNT; i++) {
+        char name[] = "led0";
+        name[3] = (char)('0' + i);
+        int led = openat(leds, name, O_RDONLY | O_DIRECTORY);
+        if (led < 0) {
             continue;
         }
-        give_to_user(path);
-        memcpy(digit + 1, "/trigger", sizeof "/trigger");
-        give_to_user(path);
+        give_led_file(led, name, "brightness");
+        give_led_file(led, name, "trigger");
+        close(led);
+    }
+    if (leds >= 0) {
+        close(leds);
     }
     if (chmod("/proc/pagetypeinfo", 0444) < 0 && errno != ENOENT) {
         say("cannot chmod /proc/pagetypeinfo: ", strerror(errno));
@@ -331,8 +351,11 @@ static pid_t start_shell(void) {
             }
         }
         // The login user in every id (the controlling tty taken as root above), without root's
-        // supplementary groups; never a root shell when that fails
-        if (setgroups(0, 0) < 0 || setgid(USER_GID) < 0 || setuid(USER_UID) < 0) {
+        // supplementary groups; never a root shell when that fails. setgroups by its system
+        // call: uClibc's on riscv32 (no setgroups32) mallocs a copy of the list after a check
+        // against sysconf, whose object reads /proc with opendir and stdio (config_read); it
+        // doubled init's size to ~27 KB
+        if (syscall(SYS_setgroups, 0, 0) < 0 || setgid(USER_GID) < 0 || setuid(USER_UID) < 0) {
             write(2, "init: cannot become " USER_NAME "\n", sizeof "init: cannot become " USER_NAME "\n" - 1);
             _exit(126);
         }

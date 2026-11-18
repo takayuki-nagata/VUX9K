@@ -33,16 +33,11 @@ define VUX9K_VUXCTL_INSTALL_TARGET_CMDS
 	ln -f $(TARGET_DIR)/usr/sbin/vuxctl $(TARGET_DIR)/usr/bin/root
 endef
 
-# vuxctl setuid root, run by root and the group dev only (board/users.txt: gid 1000). And
-# busybox without the setuid bit buildroot's busybox.mk gives it (BUSYBOX_PERMISSIONS, 4755):
-# with it, and busybox's FEATURE_SUID off, every applet ran with the effective id root, the
-# login user's shell too. makedevs applies the table's lines in order, and this package's come
-# after busybox's: buildroot evaluates its own package/*/*.mk before an external tree's
-# (Makefile: `include $(sort $(wildcard package/*/*.mk))`, then BR2_EXTERNAL_MKS), and each
-# package appends its PERMISSIONS to the table as it is evaluated (package/pkg-generic.mk)
+# vuxctl setuid root, run by root and the group dev only (board/users.txt: gid 1000). busybox's
+# setuid bit is taken off by the tree's device table (board/device_table.txt), whatever
+# packages are enabled
 define VUX9K_VUXCTL_PERMISSIONS
 	/usr/sbin/vuxctl f 4750 0 1000 - - - - -
-	/bin/busybox f 755 0 0 - - - - -
 endef
 
 $(eval $(generic-package))

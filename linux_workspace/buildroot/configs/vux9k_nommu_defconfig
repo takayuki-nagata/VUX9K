@@ -36,6 +36,9 @@ BR2_INIT_NONE=y
 BR2_SYSTEM_DHCP=""
 # The login user dev (uid/gid 1000, its home on the card) beside the skeleton's root
 BR2_ROOTFS_USERS_TABLES="$(BR2_EXTERNAL_VUX9K_PATH)/board/users.txt"
+# buildroot's permissions, then this tree's (busybox without its setuid bit): device tables come
+# after the packages' PERMISSIONS in the table makedevs applies, so their lines win
+BR2_ROOTFS_DEVICE_TABLE="system/device_table.txt $(BR2_EXTERNAL_VUX9K_PATH)/board/device_table.txt"
 BR2_ROOTFS_POST_BUILD_SCRIPT="$(BR2_EXTERNAL_VUX9K_PATH)/board/post-build.sh"
 # BR2_TARGET_ROOTFS_TAR is not set
 BR2_TARGET_ROOTFS_CPIO=y
