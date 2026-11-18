@@ -504,6 +504,8 @@ def cleanup_prompts() -> list[tuple[str, str]]:
 # kernel's report on the console); the card is unmounted when its output lacks CARD_MOUNTED
 MOUNTS_PROBE = "exec 3</proc/mounts;while read l <&3;do echo $l;done;exec 3<&-"
 CARD_MOUNTED = " /mnt/sd "
+# ... and mounted read-write (init's mount after its check of the card too)
+CARD_MOUNTED_RW = "/dev/mmcblk0p1 /mnt/sd vfat rw,"
 # reboot (vuxctl's link, linux_workspace/userland/vuxctl/, signals init,
 # linux_workspace/userland/init/): init's lines as it stops every process, syncs and unmounts
 # the card, the kernel's as upstream's syscon-reboot

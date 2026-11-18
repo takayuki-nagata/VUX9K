@@ -22,13 +22,20 @@ through (the paced one must pass them all). Last `reboot`: init's and the kernel
 soft reset's first stage booting the second, whose `linux` boots the kernel again to the
 shell's prompt (linux_checks.REBOOT_LINES). The card is unmounted already then, so init's own
 umount has nothing to do here: sim/emu/test_linux.py's test_reboot checks it (vfat's dirty
-bit). pack.fs is loaded once more at the end, whatever
+bit). Then the card is cut off while Linux has it mounted, as a power cut does: pack.fs loaded
+again (on the emulator, which can't cut it, the mounted card's boot sector, its dirty bit set,
+is saved, the card unmounted, the sector written back and `reboot` typed), and the boot after
+it must show init's check of the card (linux_checks.CARD_CHECKING, fatcheck's lines) with a
+clean or repaired outcome, then the shell's prompt with the card mounted read-write, which the
+test unmounts again (a clean card for the next run). pack.fs is loaded once more at the end,
+whatever
 failed before (not openFPGALoader --reset, which loads the flash's bitstream). [TIME] lines
 give the wall-clock seconds: the put, the load to the second stage's prompt, `linux` to its
 [LINUX] line (reading the card), [LINUX] to the shell's prompt (the kernel's boot), the
 bitstream's load to that prompt, each command, each of the card's busyboxes' first exec (its
 first command), vi's sessions, and the reboot to the second stage's prompt and the second
-boot. With --dist the bitstream comes from a `make dist` tree. Against the emulator (--port
+boot, and the cut's: the check (linux_checks.CARD_CHECKING to its outcome's line) and the boot.
+With --dist the bitstream comes from a `make dist` tree. Against the emulator (--port
 socket://...) there is no bitstream to load: the times start when the port opens. Needs a card
 with the second stage on it (as make test-hw leaves it); the card stays in the board.
 """
@@ -76,6 +83,22 @@ BOOT_TIMEOUT = 180.0
 # stage's boot of the second (~0.7 s)
 REBOOT_TIMEOUT = 30.0
 COMMAND_TIMEOUT = 60.0
+# init's check of the card after the cut, from its first line to its outcome's: fatcheck
+# reads both FAT copies whole, at the card's ~36 KB/s through Linux (docs/agents/linux.md, "The
+# SD card"): ~4 MB for a 64 GB card
+CHECK_TIMEOUT = 900.0
+# The emulator's cut (no power to cut, and no reset while Linux runs): the mounted card's boot
+# sector (vfat's dirty bit set) saved to CUT_SECTOR in RAM, the card unmounted (vfat clears the
+# bit), the saved sector written back as root, then a reboot: a card as a cut leaves it, with
+# nothing in flight. Each command with the prompt after it and what its output must hold
+CUT_SECTOR = "/run/bootsect"
+EMULATOR_CUT = (
+    ("d=/dev/mmcblk0p1", linux_checks.PROMPT, ()),
+    (f"{linux_checks.ROOT} dd if=$d of={CUT_SECTOR} count=1", linux_checks.PROMPT, ("1+0 records out",)),
+    (linux_checks.CARD_CD, linux_checks.PROMPT_AT_ROOT, ()),
+    (linux_checks.CARD_UMOUNT, linux_checks.PROMPT_AT_ROOT, ()),
+    (f"{linux_checks.ROOT} dd if={CUT_SECTOR} of=$d count=1", linux_checks.PROMPT_AT_ROOT, ("1+0 records out",)),
+)
 PUT_LINE_TIMEOUT = 30.0
 # The commands before which the test waits for a free block of linux_checks.BUSYBOX_ORDER (an
 # exec of busybox after the card's reads: sysmon's reclaim), as test_linux.py's tests of them do;
@@ -475,6 +498,64 @@ def reboot(ser, image: bytes, times: dict[str, float]) -> list[str]:
     return failures
 
 
+def cut(ser, image: bytes, times: dict[str, float], emulator: bool, load) -> tuple[object, list[str]]:
+    """The card cut off while Linux has it mounted: load (main's) loads pack.fs (the
+    emulator: EMULATOR_CUT and a reboot), then the second stage's `linux` and the boot, whose
+    console must show init's check of the card (CARD_CHECKING, then a CARD_CHECK_RESULT line,
+    clean or repaired; its time recorded) and the boot lines, then the card mounted read-write
+    (MOUNTS_PROBE: CARD_MOUNTED_RW); the card is unmounted at the end (CARD_CD, CARD_UMOUNT).
+    Returns the port (a load opens it again) and the failures."""
+    if emulator:
+        err = wait_large(ser, "the cut's dd")
+        failures = [err] if err else []
+        for cmd, prompt, wanted in EMULATOR_CUT:
+            reply = run_command(ser, cmd, prompt=prompt)
+            if reply is None or linux_checks.missing(reply, wanted):
+                return ser, failures + [f"cut: {cmd}: {reply!r}"[:600]]
+        text = send_line(ser, linux_checks.REBOOT_COMMAND)
+        got, text = vux_tool.read_until(ser, (vux_tool.S2_PROMPT,), REBOOT_TIMEOUT, text)
+        if not got:
+            return ser, failures + [f"cut: no second-stage prompt within {REBOOT_TIMEOUT} s: {text[-600:]!r}"]
+    else:
+        failures = []
+        ser, _ = load(ser)
+        got, _ = vux_tool.read_until(ser, (vux_tool.S2_PROMPT,), S2_PROMPT_WAIT)
+        if not got:
+            vux_tool.enter_s2(ser, timeout=S2_TIMEOUT)
+    out = vux_tool.linux(ser, timeout=LOAD_TIMEOUT)
+    console = vux_tool.after_run(out, "[LINUX] ")
+    t = time.monotonic()
+    try:
+        console = read_until(ser, linux_checks.CARD_CHECKING, BOOT_TIMEOUT, console)
+        t = time.monotonic()
+        console = read_until(ser, linux_checks.CARD_CHECK_RESULT, CHECK_TIMEOUT, console)
+        times["card check after the cut (its first line to its outcome)"] = time.monotonic() - t
+        t = time.monotonic()
+        console = read_until(ser, linux_checks.PROMPT, BOOT_TIMEOUT, console)
+        times["after the cut: the check's outcome to the shell's prompt"] = time.monotonic() - t
+    except TimeoutError as e:
+        print(console.rstrip())
+        return ser, failures + [f"after the cut: {e}"[:600]]
+    print(console.rstrip())
+    said = [ln.strip() for ln in linux_checks.without_kernel_lines(console).splitlines()]
+    result = next((ln for ln in said if ln.startswith(linux_checks.CARD_CHECK_RESULT)), "")
+    if result not in (linux_checks.CARD_CHECK_CLEAN, linux_checks.CARD_CHECK_REPAIRED):
+        failures.append(f"after the cut: {result!r}, not {linux_checks.CARD_CHECK_CLEAN!r} or repaired")
+    lost = linux_checks.missing(console, linux_checks.BOOT_LINES)
+    if lost:
+        failures.append(f"the boot after the cut: missing {lost}")
+    mounts = run_command(ser, linux_checks.MOUNTS_PROBE)
+    if mounts is None or linux_checks.CARD_MOUNTED_RW not in mounts:
+        failures.append(f"after the cut: the card is not mounted read-write: {mounts!r}"[:600])
+    for cmd, prompt in linux_checks.cleanup_prompts()[-2:]:
+        if run_command(ser, cmd, prompt=prompt) is None:
+            failures.append(f"after the cut: {cmd}: no echo")
+    mounts = run_command(ser, linux_checks.MOUNTS_PROBE, prompt=linux_checks.PROMPT_AT_ROOT)
+    if mounts is None or linux_checks.CARD_MOUNTED in mounts:
+        failures.append(f"after the cut: the card is still mounted: {mounts!r}"[:600])
+    return ser, failures
+
+
 def paste(ser, pacer: vux_tool.Pacer | None) -> int:
     """linux_checks.PASTE_LINES at the shell in one write (pacer None: back to back at 115200
     baud from the bridge) or as vux_tool.py's monitor sends them (its Pacer on the host's
@@ -612,7 +693,15 @@ def main(argv=None):
         failures += vi(ser, times, split=not emulator)
         failures += cleanup(ser)
         failures += pastes(ser, pasted)
-        failures += reboot(ser, image, times)
+        rebooted = reboot(ser, image, times)
+        failures += rebooted
+        if rebooted:
+            print("[INFO] the cut: skipped, the reboot failed")
+        else:
+            if emulator:
+                print("[INFO] the emulator: the cut is the dirty bit written back and a reboot")
+            ser, cut_failures = cut(ser, image, times, emulator, load)
+            failures += cut_failures
     except Exception as e:  # the port gone too: the bitstream is still loaded and the times printed
         hint = vux_tool.garbled_hint(str(e))
         failures.append(f"{type(e).__name__}: {e}" + (f"\n       -> {hint}" if hint else ""))

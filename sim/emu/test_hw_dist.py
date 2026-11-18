@@ -650,3 +650,109 @@ def test_suite_on_the_emulator(tmp_path):
         emu.wait()
     assert r.returncode == 0, r.stdout[-3000:]
     assert "Score       : 13/13" in r.stdout and "(and 3 skipped)" in r.stdout, r.stdout[-2000:]
+
+
+class CutPort(ShellPort):
+    """ShellPort after the reboot step, for hw_linux.cut: the shell's lines recorded (typed),
+    `reboot` back to the second stage's prompt, whose next `linux` boots to after_cut's
+    console; MOUNTS_PROBE answers with the card mounted read-write (mount_options) until
+    CARD_UMOUNT, and again after a boot."""
+
+    def __init__(self, after_cut: str, replies: dict[str, str], mount_options: str = "rw,relatime"):
+        import linux_checks
+
+        super().__init__("[LINUX] Image 64 B, DTB 8 B, starting at 0x80000000", "", replies)
+        # At the shell, its prompt read already (the reboot step's last command)
+        self.shell = True
+        self.out = b""
+        self.after_cut, self.mount_options = after_cut, mount_options
+        self.lines: list[str] = []
+        self.mounted = True
+        self.lc = linux_checks
+
+    def boot(self):
+        """The second stage's prompt, its next `linux` the boot after the cut."""
+        self.shell, self.console, self.prompt, self.mounted = False, self.after_cut, self.lc.PROMPT, True
+        self.out += b"s2> "
+
+    def write(self, data: bytes):
+        lc = self.lc
+        line = (self.typed + data).strip().decode()
+        if data.endswith((b"\r", b"\n")) and self.shell:
+            self.lines.append(line)
+            if line == lc.REBOOT_COMMAND:
+                self.typed = b""
+                self.out += f"{line}\r\n{lc.REBOOT_LINES[0]}\r\n".encode()
+                self.boot()
+                return
+            if line == lc.CARD_UMOUNT:
+                self.mounted = False
+            mounted = f"/dev/mmcblk0p1 /mnt/sd vfat {self.mount_options},uid=1000\r\n" if self.mounted else ""
+            self.replies[lc.MOUNTS_PROBE] = "/proc proc proc rw\r\n" + mounted
+        super().write(data)
+
+
+def cut_console(outcome: str) -> str:
+    """The boot after the cut: init's check with fatcheck's lines, outcome, the boot lines."""
+    import linux_checks
+
+    return "".join(
+        f"{ln}\r\n"
+        for ln in (
+            "Run /init as init process",
+            linux_checks.CARD_CHECKING,
+            "fatcheck: clean, free clusters 9 of 10, dirty bit cleared",
+            outcome,
+            *linux_checks.BOOT_LINES,
+        )
+    )
+
+
+def test_linux_script_cuts_the_card(monkeypatch):
+    """hw_linux.cut: on the emulator the mounted card's boot sector saved, the card unmounted,
+    the sector written back, `reboot`; on the board a load of the bitstream (main's load,
+    once); then `linux` and a boot that must show init's check of the card, clean or
+    repaired (its time recorded), with the card mounted read-write, which is unmounted again.
+    A problems outcome, no check, a card mounted read-only each fail."""
+    import hw_linux
+    import linux_checks
+
+    monkeypatch.setattr(hw_linux, "BOOT_TIMEOUT", 0.3)
+    monkeypatch.setattr(hw_linux, "S2_PROMPT_WAIT", 0.3)
+    dd = "1+0 records in\r\n1+0 records out\r\n"
+    replies = {
+        linux_checks.MEM_PROBES[1]: "Node 0, zone Normal 1 0 1 0 0 0 1 1\r\n",
+        **{cmd: dd for cmd, _, wanted in hw_linux.EMULATOR_CUT if wanted},
+    }
+    loads = []
+
+    def run(emulator: bool, outcome=linux_checks.CARD_CHECK_CLEAN, **kw):
+        port = CutPort(cut_console(outcome), dict(replies), **kw)
+
+        def load(ser):
+            loads.append(ser)
+            ser.boot()
+            return ser, 0.0
+
+        times: dict[str, float] = {}
+        ser, got = hw_linux.cut(port, b"", times, emulator, load)
+        assert ser is port
+        return port, times, got
+
+    port, times, got = run(True)
+    assert got == [] and not loads, got
+    cut = [cmd for cmd, _, _ in hw_linux.EMULATOR_CUT]
+    at = port.lines.index(cut[0])
+    assert port.lines[at : at + len(cut) + 1] == [*cut, linux_checks.REBOOT_COMMAND], port.lines
+    assert port.lines[-3:] == [linux_checks.CARD_CD, linux_checks.CARD_UMOUNT, linux_checks.MOUNTS_PROBE]
+    assert any(label.startswith("card check") for label in times), times
+    port, times, got = run(False, outcome=linux_checks.CARD_CHECK_REPAIRED)
+    assert got == [] and loads == [port], got
+    assert linux_checks.REBOOT_COMMAND not in port.lines and cut[1] not in port.lines, port.lines
+    _, _, got = run(False, outcome=linux_checks.CARD_CHECK_PROBLEMS)
+    assert len(got) == 1 and linux_checks.CARD_CHECK_PROBLEMS in got[0], got
+    _, _, got = run(True, mount_options="ro,relatime")
+    assert len(got) == 1 and "not mounted read-write" in got[0], got
+    port = CutPort(cut_console(linux_checks.CARD_CHECK_CLEAN).replace(linux_checks.CARD_CHECKING, "init: x"), replies)
+    _, got = hw_linux.cut(port, b"", {}, True, None)
+    assert len(got) == 1 and got[0].startswith("after the cut: ") and "not received" in got[0], got
