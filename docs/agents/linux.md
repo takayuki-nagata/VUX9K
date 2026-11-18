@@ -641,8 +641,10 @@ each use** (package `vux9k-bbtools`, `linux_workspace/userland/bbtools/`), in
   every prompt), shows the motd (an `echo` in the profile, not a file read with `read`: hush's
   `read` takes a system call a byte, with a ppoll and two sigprocmasks around each, and the
   motd's ~180 bytes read so were ~700 system calls at every start of the shell, the likely
-  bulk of the ~23M cycles, ~1.3 s, the boot to the prompt took more with them) and MemFree
-  (`/proc/meminfo`'s first two lines with builtins), sources the card's `pylib` once a boot,
+  bulk of the ~23M cycles, ~1.3 s, the boot to the prompt took more with them), and no
+  memory line: `/proc/meminfo`'s first two lines read so still cost ~4.5M cycles (~0.25 s) at
+  every start of the shell (the emulator, measured by removing it), so the motd's `Try:` line
+  names `meminfo` instead. It sources the card's `pylib` once a boot,
   then a readable `$HOME/.profile`. The shell starts in the home: the prompt is
   `dev@vux9k:~$ `, `dev@vux9k:/$ ` after a `cd /` ("Users and root"), which
   `linux_checks.PROMPT`/`PROMPT_AT_ROOT` and `hw_linux.py` wait for (`linux_checks.BASE_COMMANDS` checks the

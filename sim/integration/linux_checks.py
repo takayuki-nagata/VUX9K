@@ -51,12 +51,11 @@ BOOT_LINES = (
     # This tree's init (linux_workspace/userland/init/)
     "init: /dev/mmcblk0p1 mounted on /mnt/sd",
     "hush - the humble shell",
-    # The login shell's profile: the motd (its first line the name and version, OS_RELEASE's),
-    # then MemFree and MemTotal read with builtins
+    # The login shell's profile: the motd (its first line the name and version, OS_RELEASE's;
+    # no Memory line: reading /proc/meminfo with hush's read cost ~4.5M cycles at each start of
+    # the shell, and the motd's Try: line names meminfo)
     "VUX9K Linux ",
     "Try: python, ",
-    "Memory: ",
-    " kB free of ",
 )
 # The system's name and version (post-build.sh: VERSION_ID is `git describe`, make linux-dist's
 # MANIFEST.json git_describe), read with busybox's cat; os_release parses it

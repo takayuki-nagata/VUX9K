@@ -42,12 +42,11 @@ Try: python, ledctl, meminfo, root, reboot"
 # tests wait for (linux_checks.PROMPT); the user is $USER as the profile runs (init's and
 # vuxctl root's environment), not \u, whose getpwuid opens and reads /etc/passwd through stdio
 # at every prompt. Then the motd, one echo of its lines (written into the profile here: no
-# file read), and a line from /proc/meminfo's first two lines, with the shell's builtins only:
-# an exec of busybox (cat) at every start of the shell would need a second copy of it in RAM.
-# hush's read takes a byte a system call, with a ppoll and two sigprocmasks around each: the
-# motd read from /etc/motd so was ~700 system calls at every start of the shell, so the reads
-# are /proc/meminfo's two lines only. This hush drops a loop's redirection after its first pass, so each read
-# takes the file's descriptor (docs/agents/linux.md, "Memory budget"). Then pylib from the
+# file read). No file is read with hush's read at a start of the shell: it takes a byte a system
+# call, with a ppoll and two sigprocmasks around each. The motd read from /etc/motd so was ~700
+# system calls at every start of the shell, and a Memory line from /proc/meminfo's first two
+# lines still cost ~4.5M cycles (~0.25 s) at each (measured on the emulator): the motd names
+# meminfo instead, which shows the memory on demand. Then pylib from the
 # card, sourced (no exec of busybox for it): VUX9K/LINUX/PYLIB.TAR extracted when it changed
 # (docs/agents/linux.md, "MicroPython"); once a boot, by pylib's /run/pylib.ver in the
 # initramfs, as init starts the shell again whenever it exits. Last the user's own
@@ -60,13 +59,6 @@ PS1="$USER@\\h:\\w\\$ "
 SH
 printf 'echo "%s"\n' "$MOTD" >> "$1/etc/profile"
 cat >> "$1/etc/profile" <<'SH'
-# /proc/meminfo's first two lines, MemTotal and MemFree: "Name: N kB"
-exec 3</proc/meminfo
-read -r motd_line motd_total motd_line <&3
-read -r motd_line motd_free motd_line <&3
-exec 3<&-
-echo "Memory: $motd_free kB free of $motd_total kB"
-unset motd_line motd_total motd_free
 if [ ! -e /run/pylib.ver ] && [ -f /mnt/sd/VUX9K/LINUX/BIN/pylib ]; then
 	. /mnt/sd/VUX9K/LINUX/BIN/pylib
 fi
