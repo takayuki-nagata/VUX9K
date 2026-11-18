@@ -1,0 +1,23 @@
+# Copyright (c) 2026 Takayuki Nagata
+# SPDX-License-Identifier: MIT
+
+[package]
+name = "fatcheck"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+
+# The check itself is the firmware's (fw_common::fat::check), by its path in this repository:
+# buildroot builds this crate where it is, not from its copy (Makefile, CRATE_DIR)
+[dependencies]
+fw_common = { path = "../../../firmware/fw_common", features = ["fat-check"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+panic = "abort"
+codegen-units = 1

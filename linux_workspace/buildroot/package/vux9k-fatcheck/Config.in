@@ -1,0 +1,7 @@
+config BR2_PACKAGE_VUX9K_FATCHECK
+	bool "vux9k-fatcheck"
+	help
+	  The SD card's FAT32 check (linux_workspace/userland/fatcheck/):
+	  fw_common::fat::check in Rust, no_std, with a small C main.
+	  Init runs it from the card when the card was not cleanly
+	  unmounted.
