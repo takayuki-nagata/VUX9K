@@ -9,7 +9,9 @@
 //     console on fds 0-2, proc on /proc, sysfs on /sys;
 //   - the SD card's FAT32 partition on /mnt/sd, once mmc has found the card (in the
 //     background, possibly after init has started: up to CARD_WAIT_MS), its files the login
-//     user's; the user's home on it (USER_HOME) created when it is missing, with SKEL's files;
+//     user's; before that, a card that was not cleanly unmounted (vfat's dirty bit) checked
+//     by the card's FATCHECK_ON_CARD, run from a copy in /run; the user's home on it
+//     (USER_HOME) created when it is missing, with SKEL's files;
 //   - what the login user needs of root's: the console's tty, the LEDs' brightness and trigger
 //     (chown), /proc/pagetypeinfo readable (the tests' probe; /proc/sys can't be chowned:
 //     drop_caches goes through vuxctl);
@@ -51,6 +53,19 @@
 #define CARD_DEV "/dev/mmcblk0p1"
 #define CARD_DIR "/mnt/sd"
 #define CARD_WAIT_MS 5000
+// The card's check (linux_workspace/userland/fatcheck/): on the card, run on the whole card
+// (it reads the MBR) from a copy in RAM while the card is not mounted; its exit statuses.
+// sim/integration/linux_checks.py's CARD_CHECK* follow init's lines about it
+#define CARD_WHOLE "/dev/mmcblk0"
+#define FATCHECK_ON_CARD CARD_DIR "/VUX9K/LINUX/BIN/fatcheck"
+#define FATCHECK "/run/fatcheck"
+#define FATCHECK_CLEAN 0
+#define FATCHECK_REPAIRED 1
+#define FATCHECK_PROBLEMS 2
+// FAT32's boot sector: the FAT size of FAT12/16 (0 on FAT32) and the state byte, whose bit 0
+// vfat sets while the volume is mounted (FAT_STATE_DIRTY) and clears at its umount
+#define FAT16_SIZE_AT 0x16
+#define FAT32_STATE_AT 0x41
 // The login user (linux_workspace/buildroot/board/users.txt has the same name, ids and home;
 // sim/integration/linux_checks.py's USER, USER_ID, HOME and PROMPT follow them;
 // docs/agents/linux.md, "Users and root"). vfat keeps no
@@ -132,25 +147,6 @@ static void console_on_stdio(void) {
     }
 }
 
-// Whether the card is mounted
-static int mount_card(void) {
-    struct stat st;
-    unsigned long start = now_ms();
-    while (stat(CARD_DEV, &st) < 0 || !S_ISBLK(st.st_mode)) {
-        if (now_ms() - start >= CARD_WAIT_MS) {
-            say("no card (" CARD_DEV ")", 0);
-            return 0;
-        }
-        sleep_ms(100);
-    }
-    if (mount(CARD_DEV, CARD_DIR, "vfat", 0, CARD_OPTIONS) < 0) {
-        say(CARD_DEV " not mounted: ", strerror(errno));
-        return 0;
-    }
-    say(CARD_DEV " mounted on " CARD_DIR, 0);
-    return 1;
-}
-
 // One record of getdents64 (the kernel's struct linux_dirent64): opendir/readdir would bring
 // libc's malloc into init, which stays in RAM for good
 struct dirent64_record {
@@ -161,13 +157,14 @@ struct dirent64_record {
     char name[];
 };
 
-// from copied to the new file to (O_EXCL: never over a file that exists); 0, or -1 with errno
-static int copy_file(const char *from, const char *to) {
+// from copied to the new file to with mode (O_EXCL: never over a file that exists); 0, or -1
+// with errno
+static int copy_file(const char *from, const char *to, mode_t mode) {
     int in = open(from, O_RDONLY);
     if (in < 0) {
         return -1;
     }
-    int out = open(to, O_WRONLY | O_CREAT | O_EXCL, 0644);
+    int out = open(to, O_WRONLY | O_CREAT | O_EXCL, mode);
     if (out < 0) {
         int err = errno;
         close(in);
@@ -201,6 +198,97 @@ static int copy_file(const char *from, const char *to) {
         errno = err;
     }
     return ret;
+}
+
+// Whether the card's partition was not cleanly unmounted: a FAT32 boot sector (its signature,
+// no FAT12/16 size) with vfat's dirty bit set
+static int card_dirty(void) {
+    unsigned char boot[512];
+    int fd = open(CARD_DEV, O_RDONLY);
+    if (fd < 0) {
+        return 0;
+    }
+    ssize_t n = pread(fd, boot, sizeof boot, 0);
+    close(fd);
+    return n == (ssize_t)sizeof boot && boot[510] == 0x55 && boot[511] == 0xAA &&
+           !boot[FAT16_SIZE_AT] && !boot[FAT16_SIZE_AT + 1] && (boot[FAT32_STATE_AT] & 1);
+}
+
+// The check of a card that was not cleanly unmounted (docs/agents/linux.md, "The SD card"):
+// FATCHECK_ON_CARD copied to FATCHECK from the card mounted read-only, the card unmounted (the
+// check writes the device, which no mount may cache), the copy run on the whole card and
+// removed. Its lines go to the console, then init's line with its outcome. Before init blocks
+// any signal: the child starts with none blocked and SIGTERM's default (execve resets
+// handlers), SIGINT and SIGHUP ignored (^C on the console can't cut a repair short)
+static void check_card(void) {
+    say("card not cleanly unmounted, checking", 0);
+    if (mount(CARD_DEV, CARD_DIR, "vfat", MS_RDONLY, CARD_OPTIONS) < 0) {
+        say("card check skipped, " CARD_DEV " not mounted read-only: ", strerror(errno));
+        return;
+    }
+    unlink(FATCHECK);
+    int copied = copy_file(FATCHECK_ON_CARD, FATCHECK, 0700), err = errno;
+    if (umount2(CARD_DIR, 0) < 0) {
+        say("card check skipped, " CARD_DIR " not unmounted: ", strerror(errno));
+        unlink(FATCHECK);
+        return;
+    }
+    if (copied < 0) {
+        unlink(FATCHECK);
+        if (err == ENOENT) {
+            say("fatcheck not on the card (VUX9K/LINUX/BIN/fatcheck)", 0);
+        } else {
+            say("fatcheck not copied from the card: ", strerror(err));
+        }
+        return;
+    }
+    int status = -1;
+    pid_t pid = vfork();
+    if (pid == 0) {
+        static char *const argv[] = {"fatcheck", CARD_WHOLE, 0};
+        static char *const envp[] = {0};
+        execve(FATCHECK, argv, envp);
+        write(2, "init: cannot run " FATCHECK "\n", sizeof "init: cannot run " FATCHECK "\n" - 1);
+        _exit(127);
+    }
+    if (pid < 0) {
+        say("cannot start " FATCHECK ": ", strerror(errno));
+    }
+    while (pid > 0 && waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+    }
+    unlink(FATCHECK);
+    int code = pid > 0 && WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    if (code == FATCHECK_CLEAN) {
+        say("card check: clean", 0);
+    } else if (code == FATCHECK_REPAIRED) {
+        say("card check: repaired", 0);
+    } else if (code == FATCHECK_PROBLEMS) {
+        say("card check: problems, run fsck.fat on a PC", 0);
+    } else {
+        say("card check: failed", 0);
+    }
+}
+
+// Whether the card is mounted
+static int mount_card(void) {
+    struct stat st;
+    unsigned long start = now_ms();
+    while (stat(CARD_DEV, &st) < 0 || !S_ISBLK(st.st_mode)) {
+        if (now_ms() - start >= CARD_WAIT_MS) {
+            say("no card (" CARD_DEV ")", 0);
+            return 0;
+        }
+        sleep_ms(100);
+    }
+    if (card_dirty()) {
+        check_card();
+    }
+    if (mount(CARD_DEV, CARD_DIR, "vfat", 0, CARD_OPTIONS) < 0) {
+        say(CARD_DEV " not mounted: ", strerror(errno));
+        return 0;
+    }
+    say(CARD_DEV " mounted on " CARD_DIR, 0);
+    return 1;
 }
 
 // The login user's home on the card, when it has none: CARD_DIR/home and USER_HOME made, and
@@ -244,7 +332,7 @@ static void make_home(void) {
             memcpy(from + sizeof SKEL, d->name, len + 1);
             memcpy(to, USER_HOME "/", sizeof USER_HOME);
             memcpy(to + sizeof USER_HOME, d->name, len + 1);
-            if (copy_file(from, to) < 0 && !failed[0]) {
+            if (copy_file(from, to, 0644) < 0 && !failed[0]) {
                 memcpy(failed, from, sizeof failed);
             }
         }

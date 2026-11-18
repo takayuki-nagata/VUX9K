@@ -462,3 +462,43 @@ def test_login_user_is_linux_checks():
     cd = linux_checks.CARD_CLEANUP.index(linux_checks.CARD_CD)
     assert [p for _, p in prompts] == [linux_checks.PROMPT] * cd + [linux_checks.PROMPT_AT_ROOT] * (len(prompts) - cd)
     assert prompts[-1][0] == linux_checks.CARD_UMOUNT
+
+
+FATCHECK_LIB = os.path.join(REPO_ROOT, "linux_workspace", "userland", "fatcheck", "src", "lib.rs")
+
+
+def test_card_check_is_init_and_fatcheck():
+    """init's lines about the card's check (init.c's check_card) are linux_checks' CARD_CHECK*,
+    the copy it runs is FATCHECK_PATH, and its outcomes by exit status are fatcheck's
+    (src/lib.rs's EXIT_*, its lines' prefix FATCHECK_PREFIX)."""
+    with open(INIT_C) as f:
+        init = f.read()
+    with open(FATCHECK_LIB) as f:
+        lib = f.read()
+
+    def said(line: str) -> bool:
+        return f'say("{line.removeprefix("init: ")}"' in init
+
+    for line in (
+        linux_checks.CARD_CHECKING,
+        linux_checks.CARD_CHECK_CLEAN,
+        linux_checks.CARD_CHECK_REPAIRED,
+        linux_checks.CARD_CHECK_PROBLEMS,
+        linux_checks.CARD_CHECK_FAILED,
+    ):
+        assert line.startswith("init: ") and said(line), line
+    assert said(linux_checks.CARD_CHECK_NO_FATCHECK + " (VUX9K/LINUX/BIN/fatcheck)")
+    assert re.search(rf'^#define FATCHECK "{re.escape(linux_checks.FATCHECK_PATH)}"$', init, re.M)
+    assert re.search(r'^#define FATCHECK_ON_CARD CARD_DIR "/VUX9K/LINUX/BIN/fatcheck"$', init, re.M)
+    assert f'const PREFIX: &str = "{linux_checks.FATCHECK_PREFIX}";' in lib
+    exits = dict(re.findall(r"^pub const EXIT_(\w+): i32 = (\d+);$", lib, re.M))
+    for name in ("CLEAN", "REPAIRED", "PROBLEMS"):
+        assert re.search(rf"^#define FATCHECK_{name} {exits[name]}$", init, re.M), name
+    # Each outcome's line after the status it names
+    for name, line in (
+        ("CLEAN", linux_checks.CARD_CHECK_CLEAN),
+        ("REPAIRED", linux_checks.CARD_CHECK_REPAIRED),
+        ("PROBLEMS", linux_checks.CARD_CHECK_PROBLEMS),
+    ):
+        branch = re.search(rf'code == FATCHECK_{name}\) \{{\s*say\("([^"]*)"', init)
+        assert branch and "init: " + branch.group(1) == line, name

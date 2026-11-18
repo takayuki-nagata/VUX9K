@@ -22,7 +22,10 @@ first and second stage to a second boot from the card, on which the rest runs, a
 paste at the shell, back to back (its dropped bytes recorded) and as vux_tool's monitor paces it (none).
 
 A third boot (load_linux) has a card that waits before every block it reads, as a real card
-does (test_card_with_read_waits). Three more (load_linux) boot cards without PYLIB.TAR and
+does (test_card_with_read_waits). Four more (load_linux) boot cards that were not cleanly
+unmounted, which init has the card's fatcheck check first: one with only the dirty bit set, one
+cut off in the middle of a write (taken from a running SoC), one with a cross-link
+(test_card_check_*). Three more (load_linux) boot cards without PYLIB.TAR and
 with it, twice: the profile extracts it at the first boot of a card and leaves it at the next
 (test_pylib_extraction).
 
@@ -283,6 +286,8 @@ def command(linux: Booted, line: str, prompt: str = linux_checks.PROMPT) -> str:
 
 def test_boot_banner(linux):
     assert not linux_checks.missing(linux.boot, linux_checks.BOOT_LINES), linux.boot[-2000:]
+    # A clean card: no check, nothing of it on the console (test_card_check_* for the others)
+    assert not card_check_said(linux.boot), linux.boot[-2000:]
 
 
 def build_sizes() -> dict[str, int]:
@@ -1024,6 +1029,19 @@ def test_vi(linux, session):
     assert got[: len(want)] == want and len(got) > len(want) and PROMPT.decode() in got[len(want)], out
 
 
+def card_check_said(boot: str) -> bool:
+    """Whether init's check of the card (or fatcheck) said anything during the boot."""
+    return any(
+        t in boot
+        for t in (
+            linux_checks.CARD_CHECKING,
+            linux_checks.CARD_CHECK_RESULT,
+            linux_checks.CARD_CHECK_NO_FATCHECK,
+            linux_checks.FATCHECK_PREFIX,
+        )
+    )
+
+
 def fat32_dirty(image: bytes) -> bool:
     """The dirty bit vfat sets in the boot sector of the card's first partition while it is
     mounted (FAT32's state byte at 0x41, FAT_STATE_DIRTY) and clears at the umount."""
@@ -1054,7 +1072,23 @@ def test_reboot(linux):
     boot = linux_at_s2(soc, image, dtb, f"{linux.how}: after reboot")
     lost = linux_checks.missing(boot, linux_checks.BOOT_LINES)
     assert not lost, (lost, boot)
+    # init unmounted the card: no check at the boot after it
+    assert not card_check_said(boot), boot[-2000:]
     assert "hello-vux9k" in command(linux, "echo hello-vux9k")
+
+
+def test_fatcheck_on_the_mounted_card(linux):
+    """The card's fatcheck (linux_workspace/userland/fatcheck/) by its name on the PATH, as
+    root (the block device is root's), with -n on the whole card while it is mounted: after a
+    sync the card is what vfat has, so clean, with the dirty bit that the mount set; nothing
+    written (-n opens the device read-only). Its exec is order 5 (the package's flthdr.sh)."""
+    command(linux, "sync")
+    assert wait_large(linux), f"no free block of order {BUSYBOX_ORDER} for fatcheck's exec"
+    out = command(linux, f"{linux_checks.ROOT} fatcheck -n /dev/mmcblk0; echo status=$?")
+    assert not any(e in out for e in EXEC_FAILED), out
+    assert "status=0" in out, out
+    clean = [ln for ln in out.splitlines() if ln.startswith(linux_checks.FATCHECK_PREFIX + "clean")]
+    assert clean and clean[0].rstrip().endswith(", dirty bit set"), out
 
 
 def umount_card(linux: Booted) -> None:
@@ -1299,6 +1333,129 @@ def test_home_creation():
     assert f"\n{linux_checks.PROFILE_MARKER}" in linux.boot, linux.boot[-1500:]
     out = command(linux, "pwd")
     assert f"\n{linux_checks.HOME}" in out, out
+
+
+def with_dirty_bit(image: bytes) -> bytes:
+    """The card image with vfat's dirty bit set (fat32_dirty), as a card cut off while
+    mounted has it."""
+    at = int.from_bytes(image[0x1C6:0x1CA], "little") * 512 + 0x41
+    return image[:at] + bytes([image[at] | 1]) + image[at + 1 :]
+
+
+def card_check(boot: str) -> list[str]:
+    """The boot's lines of init's check of the card: CARD_CHECKING, fatcheck's lines, the
+    CARD_CHECK_RESULT line, in that order and before init's mount of the card (the check runs
+    with the card unmounted, fatcheck from its copy in /run), the kernel's lines left out."""
+    lines = [ln.rstrip("\r") for ln in linux_checks.without_kernel_lines(boot).split("\n")]
+    assert linux_checks.CARD_CHECKING in lines, boot[-3000:]
+    first = lines.index(linux_checks.CARD_CHECKING)
+    last = next(k for k in range(first, len(lines)) if lines[k].startswith(linux_checks.CARD_CHECK_RESULT))
+    mounted = lines.index(linux_checks.CARD_MOUNTED_LINE)
+    assert first < last < mounted, boot[-3000:]
+    checked = lines[first : last + 1]
+    assert all(ln.startswith(linux_checks.FATCHECK_PREFIX) for ln in checked[1:-1]), checked
+    assert len(checked) > 2, checked  # fatcheck's outcome at least
+    return checked
+
+
+def card_check_boot(sd: bytes, how: str) -> tuple[Booted, list[str]]:
+    """A boot (load_linux) from card sd, its check's lines (card_check), and /run/fatcheck
+    gone again."""
+    image, dtb = linux_files()
+    linux = boot_direct(image, dtb, sd=sd, how=how)
+    assert not linux_checks.missing(linux.boot, linux_checks.BOOT_LINES), linux.boot[-2000:]
+    checked = card_check(linux.boot)
+    out = command(linux, f"[ -e {linux_checks.FATCHECK_PATH} ] || echo fatcheck-gone")
+    assert "\nfatcheck-gone" in out.replace("\r\n", "\n"), out
+    return linux, checked
+
+
+def card_written_and_unmounted(linux: Booted) -> bytes:
+    """A write to the card read back (it is mounted read-write), then the card unmounted
+    (umount_card): the image after it."""
+    name = "/mnt/sd/VUX9K/CHECKED.TXT"
+    command(linux, f"echo card-rw-ok > {name}; sync")
+    assert "\ncard-rw-ok" in command(linux, f"cat {name}").replace("\r\n", "\n")
+    umount_card(linux)
+    return linux.soc.sd_image()
+
+
+def fsck_clean(image: bytes, tmp_path, fsinfo_unknown: bool = False) -> None:
+    """fsck.fat finds nothing wrong on the card image (when the host has dosfstools, as CI's
+    job does: test_card_after_linux)."""
+    if shutil.which("fsck.fat"):
+        path = tmp_path / "card.img"
+        path.write_bytes(image)
+        test_fat_images.fsck(str(path), str(tmp_path), fsinfo_unknown)
+
+
+def test_card_check_of_a_dirty_bit(tmp_path):
+    """A clean card with only vfat's dirty bit set, as a card cut off while mounted but with
+    nothing in flight: init says it checks, fatcheck finds it clean and clears the bit, init
+    says so, then mounts it read-write as usual and the shell starts. After a write and an
+    umount the bit is clear: vfat clears it at the umount only where its mount found it clear
+    (a mount of a dirty card leaves it set), so it was fatcheck's repair."""
+    image, dtb = linux_files()
+    linux, checked = card_check_boot(with_dirty_bit(card(image, dtb)), "card check: dirty bit")
+    assert checked[-2].startswith(linux_checks.FATCHECK_PREFIX + "clean"), checked
+    assert checked[-2].endswith(", dirty bit cleared"), checked
+    assert checked[-1] == linux_checks.CARD_CHECK_CLEAN, checked
+    sd = card_written_and_unmounted(linux)
+    assert not fat32_dirty(sd), "the dirty bit is still set after the check and an umount"
+    fsck_clean(sd, tmp_path)
+
+
+# A write cut off on the card: the command, and when the cut comes (the first write command's
+# (CMD24, CMD25) start after it, polled every CUT_STEP cycles, within COMMAND_CYCLES)
+CUT_WRITE = "dd if=/dev/zero of=/mnt/sd/VUX9K/CUT.BIN bs=4096 count=64; sync"
+CUT_STEP = 50_000
+WRITE_CMDS = (24, 25)
+
+
+def test_card_check_after_a_cut(tmp_path):
+    """A card cut off in the middle of a write, as a bitstream load or a power cut does: Linux
+    booted, a 256 KB file written and synced, and the card's image taken as soon as the card
+    has started on the sync's first write (vfat writes the file's data first, then its
+    directory entry, then the FAT: docs/agents/linux.md, "The SD card"). A fresh SoC with that
+    card: init checks it, fatcheck finds it clean or repairs it, the card is mounted read-write
+    and written, and after an umount its dirty bit is clear and fsck.fat finds it clean."""
+    image, dtb = linux_files()
+    linux = boot_direct(image, dtb, how="card check: before the cut")
+    soc = linux.soc
+    assert wait_large(linux), f"no free block of order {BUSYBOX_ORDER} for dd's exec"
+    writes = sum(c in WRITE_CMDS for c, _ in soc.sd_commands)
+    send_paced(soc, CUT_WRITE.encode() + b"\n")
+    end = soc.cycle + COMMAND_CYCLES
+    while sum(c in WRITE_CMDS for c, _ in soc.sd_commands) == writes:
+        assert soc.cycle < end, soc.uart_received()[-1500:]
+        soc.run(CUT_STEP)
+    cut = soc.sd_image()
+    assert fat32_dirty(cut), "the card is mounted: its dirty bit must be set"
+    linux, checked = card_check_boot(cut, "card check: after a cut")
+    assert checked[-1] in (linux_checks.CARD_CHECK_CLEAN, linux_checks.CARD_CHECK_REPAIRED), checked
+    sd = card_written_and_unmounted(linux)
+    assert not fat32_dirty(sd), "the dirty bit is still set after the check and an umount"
+    # fatcheck leaves FSInfo's next-free hint unknown; vfat's umount writes FSInfo again
+    fsck_clean(sd, tmp_path, fsinfo_unknown=True)
+
+
+def test_card_check_of_a_cross_link():
+    """A card whose STAGE2.BIN's chain runs into vux9k.dtb's last cluster (made here: the
+    boot is load_linux's, which needs neither from the card) and with the dirty bit set:
+    fatcheck reports the cross-link and repairs nothing, init says to run fsck.fat on a PC,
+    and the boot goes on: the card is mounted read-write (vfat warns of the dirty bit), the
+    shell starts, a write works, and after an umount the dirty bit is still set (vfat leaves
+    it set on a card its mount found dirty), for the next boot to check again."""
+    image, dtb = linux_files()
+    sd = bytearray(with_dirty_bit(card(image, dtb)))
+    v = test_fat_images.Volume(sd)
+    v.set(v.chain(b"STAGE2  BIN")[0], v.chain(b"VUX9K   DTB")[-1])
+    linux, checked = card_check_boot(bytes(v.img), "card check: cross-link")
+    assert any("cross-linked cluster" in ln for ln in checked), checked
+    assert checked[-2].startswith(linux_checks.FATCHECK_PREFIX + "problems: "), checked
+    assert checked[-1] == linux_checks.CARD_CHECK_PROBLEMS, checked
+    after = card_written_and_unmounted(linux)
+    assert fat32_dirty(after), "the dirty bit of a card with problems was cleared"
 
 
 def run_board_script(tmp_path, stall: bool = False) -> None:

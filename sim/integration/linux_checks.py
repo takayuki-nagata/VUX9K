@@ -43,13 +43,15 @@ SYSMON = "sysmon"
 SYSMON_PATH = "/usr/sbin/sysmon"
 # A file the commands write on the card
 SD_TEST_FILE = "/mnt/sd/VUX9K/SDTEST.TXT"
+# init's line once it has mounted the card
+CARD_MOUNTED_LINE = "init: /dev/mmcblk0p1 mounted on /mnt/sd"
 BOOT_LINES = (
     "Linux version 7.3",
     "clint: clint@20000000: timer running at 18000000 Hz",
     "printk: legacy console [liteuart0] enabled",
     "Run /init as init process",
     # This tree's init (linux_workspace/userland/init/)
-    "init: /dev/mmcblk0p1 mounted on /mnt/sd",
+    CARD_MOUNTED_LINE,
     "hush - the humble shell",
     # The login shell's profile: the motd (its first line the name and version, OS_RELEASE's;
     # no Memory line: reading /proc/meminfo with hush's read cost ~4.5M cycles at each start of
@@ -57,6 +59,19 @@ BOOT_LINES = (
     "VUX9K Linux ",
     "Try: python, ",
 )
+# init's check of a card that was not cleanly unmounted (linux_workspace/userland/init/init.c's
+# check_card, which runs the card's fatcheck, linux_workspace/userland/fatcheck/): its first
+# line, then fatcheck's (FATCHECK_PREFIX, the outcome last), then one of init's CARD_CHECK_*
+# with the outcome; none of them on a clean card's boot. CARD_CHECK_RESULT starts each
+CARD_CHECKING = "init: card not cleanly unmounted, checking"
+CARD_CHECK_RESULT = "init: card check: "
+CARD_CHECK_CLEAN = CARD_CHECK_RESULT + "clean"
+CARD_CHECK_REPAIRED = CARD_CHECK_RESULT + "repaired"
+CARD_CHECK_PROBLEMS = CARD_CHECK_RESULT + "problems, run fsck.fat on a PC"
+CARD_CHECK_FAILED = CARD_CHECK_RESULT + "failed"
+CARD_CHECK_NO_FATCHECK = "init: fatcheck not on the card"
+FATCHECK_PREFIX = "fatcheck: "
+FATCHECK_PATH = "/run/fatcheck"
 # The system's name and version (post-build.sh: VERSION_ID is `git describe`, make linux-dist's
 # MANIFEST.json git_describe), read with busybox's cat; os_release parses it
 OS_RELEASE = "cat /etc/os-release"
