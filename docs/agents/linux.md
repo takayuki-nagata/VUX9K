@@ -562,9 +562,11 @@ each use** (package `vux9k-bbtools`, `linux_workspace/userland/bbtools/`), in
   its name): they are RAM only while one runs.
 - **The terminal**: `/etc/profile` (`board/post-build.sh`) exports `HOME=/mnt/sd` (the card:
   the initramfs is RAM, lost at a reset), `EDITOR=vi`, `TERM=vt100` and `MICROPYPATH`
-  ("MicroPython"), sources the card's `pylib` once a boot, and doesn't cd: the
-  prompt stays `/ # `, which `linux_checks.PROMPT` and `hw_linux.py` wait for
-  (`linux_checks.BASE_COMMANDS` checks the values). The console has no size (TIOCGWINSZ is 0x0
+  ("MicroPython"), sets PS1 to user@host:dir (busybox's `FEATURE_EDITING_FANCY_PROMPT`; hush
+  ignores PS1 without it), shows `/etc/motd` and MemFree with builtins, sources the card's
+  `pylib` once a boot, and doesn't cd: the prompt is `root@vux9k:/# `, which
+  `linux_checks.PROMPT` and `hw_linux.py` wait for (`linux_checks.BASE_COMMANDS` checks the
+  values). The console has no size (TIOCGWINSZ is 0x0
   on a serial port), so vi asks the terminal (`ESC [ 6 n`, `FEATURE_VI_ASK_TERMINAL`) and waits
   100 ms for its answer; a key typed before its screen is drawn is lost, and with no answer
   (the emulator) it is 80x24. vi turns ONLCR off and addresses its cursor (`ESC [ row ; col

@@ -300,6 +300,22 @@ def test_command(linux, line):
     assert not linux_checks.missing(out, linux_checks.BASE_COMMANDS[line]), out
 
 
+def test_os_release_version(linux):
+    """/etc/os-release's VERSION_ID and the motd's first line (board/post-build.sh) carry the
+    version the build was made from: make linux-dist's git_describe, the same `git describe`
+    the Makefile's linux-rootfs passes to buildroot."""
+    try:
+        with open(os.path.join(LINUX_DIST, "MANIFEST.json")) as f:
+            describe = json.load(f)["git_describe"]
+    except FileNotFoundError:
+        pytest.skip(f"{LINUX_DIST} missing (make linux-dist)")
+    out = command(linux, linux_checks.OS_RELEASE)
+    release = linux_checks.os_release(out)
+    assert release.get("VERSION_ID") == describe, out
+    assert release.get("PRETTY_NAME") == f"VUX9K Linux {describe}", out
+    assert f"VUX9K Linux {describe} (" in linux.boot, linux.boot[-1000:]
+
+
 EXEC_FAILED = ("page allocation failure", "Unable to allocate RAM")
 # 1.5 MB read: more page cache than the free memory's largest blocks
 READS = 6
@@ -1087,9 +1103,11 @@ def test_card_with_read_waits():
     assert b"sd-write-ok\n" not in sd
     out = run(f"echo sd-write-ok > {linux_checks.SD_TEST_FILE}; sync")
     assert b"sd-write-ok\n" in linux.soc.sd_image(), out
-    # A line shorter than the console's 80 columns with the prompt (linux_checks, TOOL_COMMANDS)
+    # A line shorter than the console's 80 columns with the prompt (linux_checks, TOOL_COMMANDS):
+    # the device in a shell variable
     blocks = REF_SECTORS // 8
-    copy = f"dd if=/dev/mmcblk0 of=/dev/mmcblk0 bs=4096 count={blocks} skip={src // 8} seek={src // 8 + blocks}"
+    command(linux, "d=/dev/mmcblk0")
+    copy = f"dd if=$d of=$d bs=4096 count={blocks} skip={src // 8} seek={src // 8 + blocks}"
     assert len(copy) + len(linux_checks.PROMPT) < 80, copy
     out = run(copy)
     assert f"{blocks}+0 records out" in out, out

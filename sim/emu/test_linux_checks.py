@@ -219,6 +219,21 @@ def test_reclaim_constants_are_sysmons():
     assert m and int(m.group(1)) == linux_checks.SYSMON_INTERVAL_S * 1000
 
 
+def test_os_release():
+    """OS_RELEASE's output (busybox's cat, the command's echo first) as {KEY: value}, quotes
+    removed."""
+    out = (
+        f'{linux_checks.OS_RELEASE}\r\nNAME="VUX9K Linux"\r\nID=vux9k\r\nVERSION_ID=v0.4.0-3-gabc1234\r\n'
+        f'PRETTY_NAME="VUX9K Linux v0.4.0-3-gabc1234"\r\n{linux_checks.PROMPT}'
+    )
+    assert linux_checks.os_release(out) == {
+        "NAME": "VUX9K Linux",
+        "ID": "vux9k",
+        "VERSION_ID": "v0.4.0-3-gabc1234",
+        "PRETTY_NAME": "VUX9K Linux v0.4.0-3-gabc1234",
+    }
+
+
 def test_uptime_probe():
     """UPTIME_PROBE's answer read, not its echo; RECLAIM_WAIT_S covers two of sysmon's looks."""
     probe = linux_checks.UPTIME_PROBE

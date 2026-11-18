@@ -10,7 +10,9 @@ exec)."""
 import re
 from dataclasses import dataclass
 
-PROMPT = "/ # "
+# The login shell's prompt (/etc/profile's PS1, linux_workspace/buildroot/board/post-build.sh:
+# user@host:dir and # for root): user root, the host name vux9k, the working directory /
+PROMPT = "root@vux9k:/# "
 # A kernel message on the console: printk's timestamp (`[%5lu.%06lu] `) to the end of its line,
 # which can start anywhere in what the shell prints, in the middle of a command line's echo too
 # (random's `crng init done` at ~255 s of guest time, where the board's test on the emulator
@@ -30,12 +32,27 @@ BOOT_LINES = (
     # This tree's init (linux_workspace/userland/init/)
     "init: /dev/mmcblk0p1 mounted on /mnt/sd",
     "hush - the humble shell",
+    # The login shell's profile: /etc/motd (its first line the name and version, OS_RELEASE's),
+    # then MemFree and MemTotal read with builtins
+    "VUX9K Linux ",
+    "Try: python, ",
+    "Memory: ",
+    " kB free of ",
 )
+# The system's name and version (post-build.sh: VERSION_ID is `git describe`, make linux-dist's
+# MANIFEST.json git_describe), read with busybox's cat; os_release parses it
+OS_RELEASE = "cat /etc/os-release"
+HOSTNAME = "vux9k"
 # command -> what its output must contain: the shell and the card (BASE_COMMANDS), then the
 # LEDs and sysmon (LED_COMMANDS), which sim/emu/test_linux.py runs with its own tests between
 BASE_COMMANDS = {
     "echo hello-vux9k": ("hello-vux9k",),
-    "uname -a": ("Linux (none) 7.3.0",),
+    # The kernel's host name (CONFIG_DEFAULT_HOSTNAME) and buildroot's /etc/hostname, the latter
+    # read with a builtin
+    "uname -a": (f"Linux {HOSTNAME} 7.3.0",),
+    "uname -n": (f"\n{HOSTNAME}",),
+    "read h </etc/hostname; echo host=$h": (f"host={HOSTNAME}",),
+    OS_RELEASE: ('NAME="VUX9K Linux"', "ID=vux9k", "VERSION_ID="),
     "ls /": ("bin", "dev", "proc", "sbin"),
     "cat /proc/cpuinfo": ("rv32ima",),
     # The SD card (mmc_spi on spi-vux9k-sd) and its MBR's FAT32 partition, which init mounts
@@ -50,7 +67,7 @@ BASE_COMMANDS = {
     # name and its path
     "echo $PATH": ("/mnt/sd/VUX9K/LINUX/BIN",),
     # The rest of /etc/profile (linux_workspace/buildroot/board/post-build.sh); no cd, so the
-    # prompt stays PROMPT
+    # prompt's directory stays /
     "echo $HOME $EDITOR $TERM": ("/mnt/sd vi vt100",),
     "memprobe": ("memprobe: MemFree ", "), allocated"),
     "ls /mnt/sd/VUX9K": ("LINUX", "STAGE2.BIN"),
@@ -131,8 +148,8 @@ MPY_COMMANDS = {
         (
             f"L = '/sys/class/leds/{MPY_LED}/'",
             "def w(f, v):",
-            " o = open(L + f, 'w'); o.write(v); o.close()",
-            "w('trigger', 'none'); w('brightness', '1')",
+            " with open(L + f, 'w') as o: o.write(v)",
+            "w('trigger','none'); w('brightness','1')",
             "b = open(L + 'brightness').read()",
             f"print('{MPY_LED}', b.strip())",
         ),
@@ -413,7 +430,7 @@ CARD_CLEANUP = (
 )
 # The mount table, read with the shell's builtins (umount's own exec can fail with only the
 # kernel's report on the console); the card is unmounted when its output lacks CARD_MOUNTED
-MOUNTS_PROBE = "exec 3</proc/mounts; while read l <&3; do echo $l; done; exec 3<&-"
+MOUNTS_PROBE = "exec 3</proc/mounts;while read l <&3;do echo $l;done;exec 3<&-"
 CARD_MOUNTED = " /mnt/sd "
 # reboot (busybox's applet signals init, linux_workspace/userland/init/): init's lines as it stops
 # every process, syncs and unmounts the card, the kernel's as upstream's syscon-reboot
@@ -439,6 +456,17 @@ def missing(out: str, wanted) -> list[str]:
     return [w for w in wanted if w not in out]
 
 
+def os_release(out: str) -> dict[str, str]:
+    """/etc/os-release's `KEY=value` lines (OS_RELEASE's output) as {KEY: value}, a value's
+    quotes removed; other lines (the command's echo) are skipped."""
+    found = {}
+    for line in out.splitlines():
+        m = re.fullmatch(r"([A-Z_]+)=(.*)", line.strip())
+        if m:
+            found[m.group(1)] = m.group(2).strip('"')
+    return found
+
+
 def pids(ps_out: str, name: str) -> list[int]:
     """The processes busybox's ps lists with that command, its arguments aside. This busybox's
     ps prints `  PID USER       VSZ STAT COMMAND` lines without that header (2026-11)."""
@@ -462,9 +490,10 @@ def cpu_ticks(stat: str) -> int:
 # FLAT: every exec copies the whole executable into contiguous pages, docs/agents/linux.md,
 # "Memory budget"). The file is opened on fd 3 and each `read` redirected from it: this hush
 # drops a `while ...; done < FILE` redirection after the loop's first pass, and the loop then
-# reads the console
+# reads the console. No space after a `;`: the lines stay short of the console's 80 columns with
+# PROMPT (test_board_lines_fit_the_console)
 MEM_PROBES = tuple(
-    f"exec 3<{path}; while read l <&3; do echo $l; done; exec 3<&-" for path in ("/proc/meminfo", "/proc/buddyinfo")
+    f"exec 3<{path};while read l <&3;do echo $l;done;exec 3<&-" for path in ("/proc/meminfo", "/proc/buddyinfo")
 )
 # The sizes' keys of the card's busyboxes (scripts/make_linux_dist.py's BBTOOLS_PREFIX: their
 # names on the card)
@@ -498,8 +527,9 @@ def parse_meminfo(text: str) -> dict[str, int]:
 # order on each migratetype's free list (parse_pagetypeinfo). The allocator takes a block of the
 # allocation's own migratetype first, the smallest that fits, and falls back to another type's
 # only when its own lists have none (mm/page_alloc.c, `__rmqueue`), so buddyinfo's sum over the
-# types doesn't say which block an exec of busybox will take
-PAGETYPEINFO_PROBE = "exec 3</proc/pagetypeinfo; while read l <&3; do echo $l; done; exec 3<&-"
+# types doesn't say which block an exec of busybox will take. Only the emulator's test types
+# it: with PROMPT it passes 80 columns, and hush's line editor wraps it (a CR LF in the echo)
+PAGETYPEINFO_PROBE = "exec 3</proc/pagetypeinfo;while read l <&3;do echo $l;done;exec 3<&-"
 
 
 def parse_pagetypeinfo(text: str) -> dict[str, list[int]]:

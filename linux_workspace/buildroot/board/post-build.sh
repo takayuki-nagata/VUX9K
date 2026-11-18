@@ -11,19 +11,59 @@ set -eu
 rm -f "$1/etc/inittab" "$1/etc/init.d/sdcard" "$1/usr/bin/memprobe"
 mkdir -p "$1/mnt/sd" "$1/run"
 
+# The system's name and version (VUX9K_VERSION: the Makefile's linux-rootfs exports `git
+# describe`, as make linux-dist's MANIFEST.json has it in git_describe): /etc/os-release in
+# place of buildroot's (its usr/lib/os-release, with the link in /etc to it, kept so), and
+# /etc/motd, which the profile shows
+VERSION=${VUX9K_VERSION:-unknown}
+mkdir -p "$1/usr/lib"
+cat > "$1/usr/lib/os-release" <<OS
+NAME="VUX9K Linux"
+ID=vux9k
+VERSION="$VERSION"
+VERSION_ID=$VERSION
+PRETTY_NAME="VUX9K Linux $VERSION"
+OS
+ln -sf ../usr/lib/os-release "$1/etc/os-release"
+cat > "$1/etc/motd" <<MOTD
+VUX9K Linux $VERSION (noMMU RV32IMA, 8 MB)
+The card is /mnt/sd, its programs in /mnt/sd/VUX9K/LINUX/BIN (vi, grep, awk, tar, ...)
+Try: python, ledctl, meminfo, reboot
+MOTD
+
 # The login shell's (-/bin/sh) profile: the card's programs (make linux-dist's VUX9K/LINUX/BIN/)
 # after the initramfs' own; HOME on the card (vfat, where files stay; the initramfs is RAM and
-# lost at a reset), but no cd: the prompt stays "/ # ", which the tests wait for; vi as the
-# editor; TERM what busybox's vi and less send (VT100's escape sequences, no terminfo here);
-# MPY's modules where the card's pylib extracts them (MPY's own default too, for a program
-# not started from this shell: the variant's MICROPY_PY_SYS_PATH_DEFAULT). Then pylib from the
-# card, sourced (no exec of busybox for it): VUX9K/LINUX/PYLIB.TAR extracted when it changed
-# (docs/agents/linux.md, "MicroPython"); once a boot, by pylib's /run/pylib.ver in the
-# initramfs, as init starts the shell again whenever it exits
+# lost at a reset), but no cd; vi as the editor; TERM what busybox's vi and less send (VT100's
+# escape sequences, no terminfo here); MPY's modules where the card's pylib extracts them (MPY's
+# own default too, for a program not started from this shell: the variant's
+# MICROPY_PY_SYS_PATH_DEFAULT). The prompt user@host:dir (busybox's FEATURE_EDITING_FANCY_PROMPT:
+# \w shows HOME as ~, \$ is # for root; in double quotes, each backslash doubled), which the
+# tests wait for (linux_checks.PROMPT). Then /etc/motd and a line from /proc/meminfo, with the
+# shell's builtins only: an exec of busybox (cat) at every start of the shell would need a
+# second copy of it in RAM, and this hush drops a loop's redirection after its first pass, so
+# each read takes the file's descriptor (docs/agents/linux.md, "Memory budget"). Then pylib from the card, sourced (no exec of busybox
+# for it): VUX9K/LINUX/PYLIB.TAR extracted when it changed (docs/agents/linux.md, "MicroPython");
+# once a boot, by pylib's /run/pylib.ver in the initramfs, as init starts the shell again
+# whenever it exits
 cat > "$1/etc/profile" <<'SH'
 export PATH=/sbin:/usr/sbin:/bin:/usr/bin:/mnt/sd/VUX9K/LINUX/BIN
 export HOME=/mnt/sd EDITOR=vi TERM=vt100
 export MICROPYPATH=/mnt/sd/VUX9K/LINUX/PYLIB
+PS1="\\u@\\h:\\w\\$ "
+if [ -r /etc/motd ]; then
+	exec 3</etc/motd
+	while read -r motd_line <&3; do
+		echo "$motd_line"
+	done
+	exec 3<&-
+fi
+# /proc/meminfo's first two lines, MemTotal and MemFree: "Name: N kB"
+exec 3</proc/meminfo
+read -r motd_line motd_total motd_line <&3
+read -r motd_line motd_free motd_line <&3
+exec 3<&-
+echo "Memory: $motd_free kB free of $motd_total kB"
+unset motd_line motd_total motd_free
 if [ ! -e /run/pylib.ver ] && [ -f /mnt/sd/VUX9K/LINUX/BIN/pylib ]; then
 	. /mnt/sd/VUX9K/LINUX/BIN/pylib
 fi
