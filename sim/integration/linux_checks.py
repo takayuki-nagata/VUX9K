@@ -73,6 +73,8 @@ CARD_CHECK_NO_FATCHECK = "init: fatcheck not on the card"
 FATCHECK_PREFIX = "fatcheck: "
 # fatcheck's first line when the card's volume mounts: "reading N KB of FAT" (every copy's)
 FATCHECK_READING = FATCHECK_PREFIX + "reading "
+# fatcheck's outcome without -n on a device in use (a mounted card: its exclusive open's EBUSY)
+FATCHECK_BUSY = " is in use (mounted?), not checked"
 FATCHECK_PATH = "/run/fatcheck"
 # The system's name and version (post-build.sh: VERSION_ID is `git describe`, make linux-dist's
 # MANIFEST.json git_describe), read with busybox's cat; os_release parses it

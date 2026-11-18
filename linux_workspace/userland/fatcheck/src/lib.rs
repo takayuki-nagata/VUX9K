@@ -37,6 +37,8 @@ pub const EXIT_PROBLEMS: i32 = 2;
 pub const EXIT_ERROR: i32 = 3;
 
 pub const USAGE: &[u8] = b"usage: fatcheck [-n] DEVICE";
+/// main.c's vux9k_open for a device in use (EBUSY of a repair's exclusive open: mounted).
+pub const OPEN_BUSY: i32 = -2;
 const PREFIX: &str = "fatcheck: ";
 /// The first line when the volume mounts: `fatcheck: reading N KB of FAT`, every copy's.
 pub const READING: &str = "reading ";
@@ -174,6 +176,19 @@ fn put_state(l: &mut Line, r: &Report, repair: bool) {
     }
 }
 
+/// The outcome's line when the device didn't open (`opened`: vux9k_open's negative result).
+pub fn open_failed(device: &[u8], opened: i32) -> Line {
+    let mut l = Line::new();
+    l.put_str("error: ");
+    device.iter().for_each(|&b| l.put(b));
+    l.put_str(if opened == OPEN_BUSY {
+        " is in use (mounted?), not checked"
+    } else {
+        ": cannot open"
+    });
+    l
+}
+
 /// The FAT's size, the first line: reading it is most of the check's time, minutes for a
 /// large card's (docs/agents/linux.md, "The SD card"). Nothing for a volume that doesn't mount
 /// (the outcome's error). Not inlined: its Volume (two sectors' buffers) leaves the fixed stack
@@ -256,10 +271,11 @@ pub fn check<D: Disk>(
 
 #[cfg(not(test))]
 mod board {
-    use super::{check, parse_args, Disk, Line, BITMAP_BYTES, CHUNK_BYTES, EXIT_ERROR, USAGE};
+    use super::{
+        check, open_failed, parse_args, Disk, BITMAP_BYTES, CHUNK_BYTES, EXIT_ERROR, USAGE,
+    };
     use core::ffi::c_char;
     use core::ptr::addr_of_mut;
-    use fw_common::fmt::Sink;
 
     extern "C" {
         fn vux9k_open(path: *const c_char, write: i32) -> i32;
@@ -311,11 +327,9 @@ mod board {
             return EXIT_ERROR;
         };
         // The device's argument ends with its NUL, as argv gave it
-        if vux9k_open(a.device.as_ptr().cast(), a.repair as i32) < 0 {
-            let mut l = Line::new();
-            l.put_str("cannot open ");
-            a.device.iter().for_each(|&b| l.put(b));
-            say(l.as_bytes());
+        let opened = vux9k_open(a.device.as_ptr().cast(), a.repair as i32);
+        if opened < 0 {
+            say(open_failed(a.device, opened).as_bytes());
             return EXIT_ERROR;
         }
         let (chunk, bitmap) = (&mut *addr_of_mut!(CHUNK), &mut *addr_of_mut!(BITMAP));

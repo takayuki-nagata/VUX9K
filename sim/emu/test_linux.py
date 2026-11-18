@@ -1081,7 +1081,9 @@ def test_fatcheck_on_the_mounted_card(linux):
     """The card's fatcheck (linux_workspace/userland/fatcheck/) by its name on the PATH, as
     root (the block device is root's), with -n on the whole card while it is mounted: after a
     sync the card is what vfat has, so clean, with the dirty bit that the mount set; nothing
-    written (-n opens the device read-only). Its exec is order 5 (the package's flthdr.sh)."""
+    written (-n opens the device read-only). Without -n it is refused (a repair opens the
+    device O_EXCL, EBUSY while a partition is mounted): status 3, the dirty bit still set. Its
+    exec is order 5 (the package's flthdr.sh)."""
     command(linux, "sync")
     assert wait_large(linux), f"no free block of order {BUSYBOX_ORDER} for fatcheck's exec"
     out = command(linux, f"{linux_checks.ROOT} fatcheck -n /dev/mmcblk0; echo status=$?")
@@ -1089,6 +1091,12 @@ def test_fatcheck_on_the_mounted_card(linux):
     assert "status=0" in out, out
     clean = [ln for ln in out.splitlines() if ln.startswith(linux_checks.FATCHECK_PREFIX + "clean")]
     assert clean and clean[0].rstrip().endswith(", dirty bit set"), out
+    assert wait_large(linux), f"no free block of order {BUSYBOX_ORDER} for fatcheck's exec"
+    out = command(linux, f"{linux_checks.ROOT} fatcheck /dev/mmcblk0; echo status=$?")
+    assert not any(e in out for e in EXEC_FAILED), out
+    assert "status=3" in out and linux_checks.FATCHECK_BUSY in out, out
+    # A repair would have cleared the dirty bit the mount set
+    assert fat32_dirty(linux.soc.sd_image()), "fatcheck wrote the mounted card"
 
 
 def umount_card(linux: Booted) -> None:

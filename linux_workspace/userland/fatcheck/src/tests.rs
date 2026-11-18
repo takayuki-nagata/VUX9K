@@ -366,6 +366,18 @@ fn errors_are_status_3() {
 }
 
 #[test]
+fn a_device_that_does_not_open_is_an_error() {
+    let line = |opened| {
+        String::from_utf8(open_failed(b"/dev/mmcblk0", opened).as_bytes().to_vec()).unwrap()
+    };
+    assert_eq!(
+        line(OPEN_BUSY),
+        "fatcheck: error: /dev/mmcblk0 is in use (mounted?), not checked"
+    );
+    assert_eq!(line(-1), "fatcheck: error: /dev/mmcblk0: cannot open");
+}
+
+#[test]
 fn a_line_is_cut_at_its_length() {
     let mut l = Line::new();
     for _ in 0..200 {

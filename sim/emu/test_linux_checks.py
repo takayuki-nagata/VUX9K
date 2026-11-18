@@ -493,6 +493,7 @@ def test_card_check_is_init_and_fatcheck():
     assert f'const PREFIX: &str = "{linux_checks.FATCHECK_PREFIX}";' in lib
     reading = linux_checks.FATCHECK_READING.removeprefix(linux_checks.FATCHECK_PREFIX)
     assert f'pub const READING: &str = "{reading}";' in lib
+    assert f'"{linux_checks.FATCHECK_BUSY}"' in lib
     exits = dict(re.findall(r"^pub const EXIT_(\w+): i32 = (\d+);$", lib, re.M))
     for name in ("CLEAN", "REPAIRED", "PROBLEMS"):
         assert re.search(rf"^#define FATCHECK_{name} {exits[name]}$", init, re.M), name

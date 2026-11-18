@@ -265,7 +265,11 @@ small, and prefer an upstream driver and binding where one fits (the UART is ups
   smaller partition or larger clusters checks faster). Its time on the board's card is
   `hw_linux.py`'s `[TIME]` line (`CHECK_TIMEOUT`, 900 s, sized for that card). `root
   fatcheck -n /dev/mmcblk0` checks the mounted card after a `sync` without writing
-  (`test_fatcheck_on_the_mounted_card`).
+  (`test_fatcheck_on_the_mounted_card`). Without `-n` it opens the device `O_RDWR | O_EXCL`,
+  which a block device refuses with EBUSY while it or a partition of it is mounted: on a
+  mounted card it says `fatcheck: error: DEVICE is in use (mounted?), not checked`
+  (`linux_checks.FATCHECK_BUSY`) and exits 3, writing nothing (the same test); init runs it
+  on the unmounted card. `-n` opens it read-only, not exclusively.
 - **Writes**: busybox has `sync` and `dd`. The stages read what vfat writes (long names
   beside the 8.3 ones, lowercase flags, deleted entries, fragmented files), but only a
   clean card: a file whose chain doesn't match its size (a write cut off) is a `BadChain` to
