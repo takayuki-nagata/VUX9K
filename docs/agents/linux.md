@@ -268,7 +268,12 @@ shell (a daemon) is started, and restarted, by init; what it does stays out of p
 ## Users and root
 
 The login shell runs as **`dev`** (uid and gid 1000, home `/mnt/sd/home/dev`), not root; root
-is one small setuid program away. The name, ids and home are in `init.c` (`USER_*`),
+is one small setuid program away. **`dev` is equivalent to root**: `root` asks for no password,
+and `root CMD` keeps the caller's environment and PATH, which includes the card's
+`VUX9K/LINUX/BIN`, writable by `dev` (a program `dev` puts there under a command's name runs as
+root). The split guards against mistakes (a stray write to a block device, `/proc/sys` or the
+initramfs), not against an attacker: don't describe it, or harden around it, as a security
+boundary. The name, ids and home are in `init.c` (`USER_*`),
 `board/users.txt` (buildroot's users table: `/etc/passwd`, `/etc/group`, the password locked)
 and `linux_checks` (`USER`, `USER_ID`, `HOME`, the prompts): `test_linux_checks.py` holds them
 together (sync-points.md).
@@ -301,14 +306,18 @@ together (sync-points.md).
   a chmod, `proc_setattr`; the tests' builtin probe). The block devices stay root's (`root dd`).
   **`/proc/sys` can't be given**: `proc_sys_setattr` refuses chown and chmod, so
   `drop_caches` goes through `vuxctl drop`, and init's sysmon stays root (a user's sysmon says
-  `sysmon: cannot write /proc/sys/vm/drop_caches` and reclaims nothing; `LED_COMMANDS` runs one
-  with `-r 0`). dev can't signal init (`kill -0 1` is refused: `BASE_COMMANDS`), nor root's
-  processes: tests that stop init's sysmon use `root kill` or `vuxctl sysmon`.
+  `sysmon: cannot write /proc/sys/vm/drop_caches` once and runs on without reclaiming:
+  `test_linux.py`'s `test_user_sysmon_without_drop_caches`, after `test_page_cache_reclaim`,
+  whose check that init's sysmon never says it covers the console up to its own end;
+  `LED_COMMANDS` runs one with `-r 0`). dev can't signal init (`kill -0 1` is refused:
+  `BASE_COMMANDS`), nor root's processes: tests that stop init's sysmon use `root kill` or `vuxctl sysmon`.
 - **The home is on the card** (vfat keeps no owners: the mount's `uid`/`gid` make every file
   dev's, `fmask`/`dmask` 0022 keep them executable and writable by dev only). When the mounted
   card has no `home/dev`, init creates `/mnt/sd/home` and it, copies `/etc/skel`'s regular files
   into it (`post-build.sh`: a commented `.profile` and `hello.sh`, a page of RAM each: keep them
-  few) and says `init: created /mnt/sd/home/dev`; an existing home is left alone. The shell
+  few) and says `init: created /mnt/sd/home/dev` (`linux_checks.HOME_CREATED`), or, when
+  `/etc/skel` couldn't be read or a copy failed, one line that says so without `created`
+  (`init: /mnt/sd/home/dev made, ...`); an existing home is left alone. The shell
   starts in the home when that is on the card (another device than `/`'s), otherwise in `/`:
   buildroot's mkusers also makes an empty `/mnt/sd/home/dev` in the initramfs, under the mount
   point, which the card hides, and without the card that RAM directory is all there is (HOME

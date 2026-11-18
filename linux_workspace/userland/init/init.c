@@ -215,33 +215,48 @@ static void make_home(void) {
         }
         return;
     }
+    // One line either way: the home with every file of SKEL, or what is missing from it
     int skel = open(SKEL, O_RDONLY | O_DIRECTORY);
-    if (skel >= 0) {
-        // The records are 8-byte aligned in the buffer, as the kernel writes them
-        uint64_t buf[64];
-        long n;
-        while ((n = syscall(SYS_getdents64, skel, buf, sizeof buf)) > 0) {
-            for (long at = 0; at < n;) {
-                const struct dirent64_record *d = (const void *)((const char *)buf + at);
-                at += d->reclen;
-                char from[96], to[96];
-                size_t len = strlen(d->name);
-                if (d->type != DT_REG || len > sizeof from - sizeof SKEL - 1 ||
-                    len > sizeof to - sizeof USER_HOME - 1) {
-                    continue;
-                }
-                memcpy(from, SKEL "/", sizeof SKEL);
-                memcpy(from + sizeof SKEL, d->name, len + 1);
-                memcpy(to, USER_HOME "/", sizeof USER_HOME);
-                memcpy(to + sizeof USER_HOME, d->name, len + 1);
-                if (copy_file(from, to) < 0) {
-                    say(to, ": not copied");
-                }
+    if (skel < 0) {
+        say(USER_HOME " made, " SKEL " not read: ", strerror(errno));
+        return;
+    }
+    // The first file not copied, and whether the directory's read failed
+    char failed[96] = "";
+    int read_err = 0;
+    // The records are 8-byte aligned in the buffer, as the kernel writes them
+    uint64_t buf[64];
+    long n;
+    while ((n = syscall(SYS_getdents64, skel, buf, sizeof buf)) > 0) {
+        for (long at = 0; at < n;) {
+            const struct dirent64_record *d = (const void *)((const char *)buf + at);
+            at += d->reclen;
+            char from[96], to[96];
+            size_t len = strlen(d->name);
+            if (d->type != DT_REG || len > sizeof from - sizeof SKEL - 1 ||
+                len > sizeof to - sizeof USER_HOME - 1) {
+                continue;
+            }
+            memcpy(from, SKEL "/", sizeof SKEL);
+            memcpy(from + sizeof SKEL, d->name, len + 1);
+            memcpy(to, USER_HOME "/", sizeof USER_HOME);
+            memcpy(to + sizeof USER_HOME, d->name, len + 1);
+            if (copy_file(from, to) < 0 && !failed[0]) {
+                memcpy(failed, from, sizeof failed);
             }
         }
-        close(skel);
     }
-    say("created " USER_HOME, 0);
+    if (n < 0) {
+        read_err = errno;
+    }
+    close(skel);
+    if (read_err) {
+        say(USER_HOME " made, " SKEL " not read in full: ", strerror(read_err));
+    } else if (failed[0]) {
+        say(USER_HOME " made, not copied (the first): ", failed);
+    } else {
+        say("created " USER_HOME, 0);
+    }
 }
 
 // What the login user needs of root's files: the console's tty (as login gives a user its

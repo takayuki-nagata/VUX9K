@@ -97,12 +97,12 @@ BASE_COMMANDS = {
     "echo $USER $LOGNAME; pwd": (f"{USER} {USER}", f"\n{HOME}"),
     "ls -a $HOME": SKEL_FILES,
     # The shell and what it executes run as the login user in all ids, without supplementary
-    # groups (busybox has no setuid bit: docs/agents/linux.md, "Users and root"); root's
-    # command as root
+    # groups (busybox has no setuid bit: docs/agents/linux.md, "Users and root": the Groups
+    # line ends after its tab, LF or CR LF alike to missing()); root's command as root
     "cat /proc/self/status": (
         f"Uid:\t{USER_ID}\t{USER_ID}\t{USER_ID}\t{USER_ID}",
         f"Gid:\t{USER_ID}\t{USER_ID}\t{USER_ID}\t{USER_ID}",
-        "Groups:\t\r\n",
+        "Groups:\t\n",
     ),
     f"{ROOT} cat /proc/self/status": ("Uid:\t0\t0\t0\t0", "Gid:\t0\t0\t0\t0"),
     # What the login user may not do: drop the caches (vuxctl drop) or signal init (reboot);
@@ -510,8 +510,10 @@ def without_kernel_lines(text: str) -> str:
 
 
 def missing(out: str, wanted) -> list[str]:
-    """What of wanted is not in out."""
-    return [w for w in wanted if w not in out]
+    """What of wanted is not in out, a line end LF or CR LF in either (the tty's ONLCR makes
+    the console's CR LF; a log or a reply read without it has LF)."""
+    text = out.replace("\r\n", "\n")
+    return [w for w in wanted if w.replace("\r\n", "\n") not in text]
 
 
 def os_release(out: str) -> dict[str, str]:

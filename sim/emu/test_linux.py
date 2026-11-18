@@ -160,6 +160,8 @@ DROP_CACHES = "vuxctl drop 3"
 NO_BLOCK_SHOWN = ("page allocation failure", "Allocation of length", "Unable to allocate RAM", "SEGV")
 # The kernel's line for sysmon's write of 4 at its start, the one drop_caches line it prints
 DROP_CACHES_QUIET = "): drop_caches: 4"
+# What a sysmon that can't write drop_caches (the login user's) says, once
+SYSMON_NO_DROP = "sysmon: cannot write /proc/sys/vm/drop_caches"
 # How long a test waits for sysmon to give back a free block of BUSYBOX_ORDER (its interval is
 # 1 s), in seconds
 RECLAIM_WAIT_S = linux_checks.RECLAIM_WAIT_S
@@ -313,6 +315,9 @@ def test_os_release_version(linux):
         with open(os.path.join(LINUX_DIST, "MANIFEST.json")) as f:
             describe = json.load(f)["git_describe"]
     except FileNotFoundError:
+        # make test-linux-emu builds linux-dist first: there its absence is a failure
+        if os.environ.get("VUX9K_LINUX_TEST"):
+            pytest.fail(f"{LINUX_DIST}/MANIFEST.json missing (make test-linux-emu makes linux-dist first)")
         pytest.skip(f"{LINUX_DIST} missing (make linux-dist)")
     out = command(linux, linux_checks.OS_RELEASE)
     release = linux_checks.os_release(out)
@@ -884,10 +889,40 @@ def test_page_cache_reclaim(linux):
             command(linux, "kill " + " ".join(str(p) for p in holders))
         # In place of init's, as root (vuxctl)
         command(linux, linux_checks.SYSMON_START)
+    # Up to here every sysmon was root's (init's, vuxctl's): none could fail to write drop_caches.
+    # test_user_sysmon_without_drop_caches, next, starts the login user's, which says it
     console = soc.uart_received().decode(errors="replace")
     lines = [ln for ln in console.splitlines() if "): drop_caches: " in ln]
     assert len(lines) == 1 and DROP_CACHES_QUIET in lines[0] and f"{linux_checks.SYSMON} (" in lines[0], lines
-    assert "sysmon: cannot write /proc/sys/vm/drop_caches" not in console
+    assert SYSMON_NO_DROP not in console
+
+
+def test_user_sysmon_without_drop_caches(linux):
+    """A sysmon the login user starts with its reclaim on (no -r 0) can't write
+    /proc/sys/vm/drop_caches (docs/agents/linux.md, "Users and root"): it says so once, at its
+    start, and goes on with its bar past several of its looks, which try no more drops (no
+    kernel drop_caches line). Stopped at the end (the user's own process); init's root sysmon,
+    beside it all along, is the one left running."""
+    soc = linux.soc
+    root_pid = sysmon_pid(linux)
+    mark = len(soc.uart_received())
+    # -n: a cap, should the kill below not come
+    pid = background(linux, f"sysmon -m mem -i 200 -v -n {20 * RECLAIM_EVERY}")
+    try:
+        wait_console(linux, SYSMON_NO_DROP, mark)
+        # Intervals after the message, three looks' worth and more
+        seen = mark
+        for _ in range(4 * RECLAIM_EVERY):
+            seen += len(wait_console(linux, "% bar ", seen))
+        assert pid in linux_checks.pids(command(linux, "ps"), linux_checks.SYSMON)
+    finally:
+        stop = len(soc.uart_received())
+        command(linux, f"kill {pid}")
+    wait_console(linux, "sysmon: stopped", stop)
+    after = soc.uart_received()[mark:].decode(errors="replace")
+    assert after.count(SYSMON_NO_DROP) == 1, after[-1500:]
+    assert "): drop_caches: " not in after, after[-1500:]
+    assert linux_checks.pids(command(linux, "ps"), linux_checks.SYSMON) == [root_pid]
 
 
 @pytest.mark.parametrize("line", list(linux_checks.SCRIPT_COMMANDS))

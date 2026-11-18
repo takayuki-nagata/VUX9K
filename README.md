@@ -360,7 +360,10 @@ which Linux creates at the first boot from a card without it (with a `.profile`,
 start of the shell, and a sample `hello.sh`); the prompt is `dev@vux9k:~$ `. Every file on the
 card is `dev`'s. Root is `root COMMAND` (a command as root, e.g. `root umount /mnt/sd` after a
 `cd /`) or `root` alone (a root shell, prompt `root@vux9k:~# `, `exit` back); `reboot`,
-`halt` and `poweroff` work as `dev`. The kernel drives
+`halt` and `poweroff` work as `dev`. `dev` is root in effect: `root` asks for no password, and
+`root COMMAND` keeps `dev`'s environment and PATH, which includes the card's writable
+`VUX9K/LINUX/BIN`. The split guards against mistakes (a stray write to a device or the
+initramfs), not against an attacker. The kernel drives
 the SD card itself (upstream `mmc_spi` on this tree's driver for the SPI master, polled) and
 mounts its FAT32 partition on `/mnt/sd`, read and write; the stages read what it writes.
 The board's six LEDs are the kernel's LED class: `/sys/class/leds/led0` (the kernel's
