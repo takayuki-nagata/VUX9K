@@ -701,6 +701,7 @@ def cut_console(outcome: str) -> str:
         for ln in (
             "Run /init as init process",
             linux_checks.CARD_CHECKING,
+            linux_checks.FATCHECK_READING + "40 KB of FAT",
             "fatcheck: clean, free clusters 9 of 10, dirty bit cleared",
             outcome,
             *linux_checks.BOOT_LINES,

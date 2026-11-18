@@ -61,7 +61,7 @@ BOOT_LINES = (
 )
 # init's check of a card that was not cleanly unmounted (linux_workspace/userland/init/init.c's
 # check_card, which runs the card's fatcheck, linux_workspace/userland/fatcheck/): its first
-# line, then fatcheck's (FATCHECK_PREFIX, the outcome last), then one of init's CARD_CHECK_*
+# line, then fatcheck's (FATCHECK_PREFIX, FATCHECK_READING first, the outcome last), then one of init's CARD_CHECK_*
 # with the outcome; none of them on a clean card's boot. CARD_CHECK_RESULT starts each
 CARD_CHECKING = "init: card not cleanly unmounted, checking"
 CARD_CHECK_RESULT = "init: card check: "
@@ -71,6 +71,8 @@ CARD_CHECK_PROBLEMS = CARD_CHECK_RESULT + "problems, run fsck.fat on a PC"
 CARD_CHECK_FAILED = CARD_CHECK_RESULT + "failed"
 CARD_CHECK_NO_FATCHECK = "init: fatcheck not on the card"
 FATCHECK_PREFIX = "fatcheck: "
+# fatcheck's first line when the card's volume mounts: "reading N KB of FAT" (every copy's)
+FATCHECK_READING = FATCHECK_PREFIX + "reading "
 FATCHECK_PATH = "/run/fatcheck"
 # The system's name and version (post-build.sh: VERSION_ID is `git describe`, make linux-dist's
 # MANIFEST.json git_describe), read with busybox's cat; os_release parses it

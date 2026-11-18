@@ -143,13 +143,25 @@ impl Layout {
     }
 }
 
-/// fatcheck on d: the status, the lines, the disk after it.
+/// fatcheck on d: the status, the lines after the FAT's size (the first when the image has
+/// an MBR, held to the BPB here), the disk after it.
 fn run(mut d: MemDisk, repair: bool) -> (i32, Vec<String>, MemDisk) {
     let mut lines = Vec::new();
+    let mbr = d.img[510..512] == [0x55, 0xAA];
+    let fat_kb = mbr.then(|| {
+        let l = layout(&d.img);
+        (l.fats * l.fat_bytes).div_ceil(1024)
+    });
     let (mut chunk, mut bitmap) = (std::vec![0u8; CHUNK_BYTES], std::vec![0u8; BITMAP_BYTES]);
     let status = check(&mut d, repair, &mut chunk, &mut bitmap, &mut |l| {
         lines.push(String::from_utf8(l.to_vec()).unwrap())
     });
+    if let Some(kb) = fat_kb {
+        assert_eq!(
+            lines.remove(0),
+            std::format!("fatcheck: reading {kb} KB of FAT")
+        );
+    }
     (status, lines, d)
 }
 

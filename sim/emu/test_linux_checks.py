@@ -470,7 +470,7 @@ FATCHECK_LIB = os.path.join(REPO_ROOT, "linux_workspace", "userland", "fatcheck"
 def test_card_check_is_init_and_fatcheck():
     """init's lines about the card's check (init.c's check_card) are linux_checks' CARD_CHECK*,
     the copy it runs is FATCHECK_PATH, and its outcomes by exit status are fatcheck's
-    (src/lib.rs's EXIT_*, its lines' prefix FATCHECK_PREFIX)."""
+    (src/lib.rs's EXIT_*, its lines' prefix FATCHECK_PREFIX, its first line FATCHECK_READING)."""
     with open(INIT_C) as f:
         init = f.read()
     with open(FATCHECK_LIB) as f:
@@ -491,6 +491,8 @@ def test_card_check_is_init_and_fatcheck():
     assert re.search(rf'^#define FATCHECK "{re.escape(linux_checks.FATCHECK_PATH)}"$', init, re.M)
     assert re.search(r'^#define FATCHECK_ON_CARD CARD_DIR "/VUX9K/LINUX/BIN/fatcheck"$', init, re.M)
     assert f'const PREFIX: &str = "{linux_checks.FATCHECK_PREFIX}";' in lib
+    reading = linux_checks.FATCHECK_READING.removeprefix(linux_checks.FATCHECK_PREFIX)
+    assert f'pub const READING: &str = "{reading}";' in lib
     exits = dict(re.findall(r"^pub const EXIT_(\w+): i32 = (\d+);$", lib, re.M))
     for name in ("CLEAN", "REPAIRED", "PROBLEMS"):
         assert re.search(rf"^#define FATCHECK_{name} {exits[name]}$", init, re.M), name

@@ -11,8 +11,9 @@
 //! DEVICE is the whole card (`/dev/mmcblk0`: the check reads its MBR and checks the first
 //! partition). The check is the firmware's, `fw_common::fat::check`: the FAT streamed in
 //! [`CHUNK_BYTES`] reads, the clusters marked in a [`BITMAP_BYTES`] window, and its repairs
-//! (lost clusters freed, FSInfo's free count, the dirty bit cleared) unless `-n`. Each finding
-//! is a line (`fatcheck: ...`, the first `check::MAX_LINES`), the last line the outcome, and
+//! (lost clusters freed, FSInfo's free count, the dirty bit cleared) unless `-n`. The first line
+//! is the FAT's size ([`READING`]: its reads take most of the time), then each finding is a
+//! line (`fatcheck: ...`, the first `check::MAX_LINES`), the last line the outcome, and
 //! the exit status [`EXIT_CLEAN`], [`EXIT_REPAIRED`], [`EXIT_PROBLEMS`] or [`EXIT_ERROR`].
 //!
 //! This crate is the logic; the system calls (open, pread, pwrite, fsync, write) are main.c's
@@ -21,7 +22,7 @@
 #![cfg_attr(not(test), no_std)]
 
 use fw_common::fat::check::{self, Finding, Kind, Outcome, Report};
-use fw_common::fat::{BlockDevice, FatError, SECTOR};
+use fw_common::fat::{BlockDevice, FatError, Volume, SECTOR};
 use fw_common::fmt::Sink;
 
 /// The FAT's reads (half of it for each copy, as `check::run` splits it).
@@ -37,6 +38,8 @@ pub const EXIT_ERROR: i32 = 3;
 
 pub const USAGE: &[u8] = b"usage: fatcheck [-n] DEVICE";
 const PREFIX: &str = "fatcheck: ";
+/// The first line when the volume mounts: `fatcheck: reading N KB of FAT`, every copy's.
+pub const READING: &str = "reading ";
 
 /// The card's block device: whole reads and writes at a byte offset, and a flush.
 pub trait Disk {
@@ -171,6 +174,21 @@ fn put_state(l: &mut Line, r: &Report, repair: bool) {
     }
 }
 
+/// The FAT's size, the first line: reading it is most of the check's time, minutes for a
+/// large card's (docs/agents/linux.md, "The SD card"). Nothing for a volume that doesn't mount
+/// (the outcome's error). Not inlined: its Volume (two sectors' buffers) leaves the fixed stack
+/// before the check's own.
+#[inline(never)]
+fn say_fat_size<D: Disk>(disk: &mut D, say: &mut dyn FnMut(&[u8])) {
+    if let Ok(vol) = Volume::mount(Card(disk)) {
+        let mut l = Line::new();
+        l.put_str(READING);
+        l.put_dec(vol.fat_bytes().div_ceil(1024) as u32);
+        l.put_str(" KB of FAT");
+        say(l.as_bytes());
+    }
+}
+
 /// The check of the card on disk (repair: unless `-n`), its lines through say; the exit
 /// status. The repairs' writes are flushed (fsync) before the outcome's line: a status of
 /// clean or repaired means they are on the card.
@@ -181,6 +199,7 @@ pub fn check<D: Disk>(
     bitmap: &mut [u8],
     say: &mut dyn FnMut(&[u8]),
 ) -> i32 {
+    say_fat_size(disk, say);
     let mut shown = 0u32;
     let (report, card) = check::run(Card(disk), repair, chunk, bitmap, &mut |f: &Finding| {
         let mut l = Line::new();

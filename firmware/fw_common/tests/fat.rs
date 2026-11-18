@@ -2643,6 +2643,16 @@ mod check {
     }
 
     #[test]
+    fn fat_bytes_is_every_copy() {
+        for name in ALL {
+            let img = image(name);
+            let want = img[PART + 16] as u64 * le32(&img, PART + 36) as u64 * SECTOR as u64;
+            let vol = Volume::mount(disk(img)).unwrap();
+            assert_eq!(vol.fat_bytes(), want, "{name}");
+        }
+    }
+
+    #[test]
     fn every_fixture_is_clean() {
         for name in ALL {
             let img = image(name);

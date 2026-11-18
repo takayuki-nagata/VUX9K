@@ -1343,7 +1343,8 @@ def with_dirty_bit(image: bytes) -> bytes:
 
 
 def card_check(boot: str) -> list[str]:
-    """The boot's lines of init's check of the card: CARD_CHECKING, fatcheck's lines, the
+    """The boot's lines of init's check of the card: CARD_CHECKING, fatcheck's lines (the FAT's
+    size first: FATCHECK_READING), the
     CARD_CHECK_RESULT line, in that order and before init's mount of the card (the check runs
     with the card unmounted, fatcheck from its copy in /run), the kernel's lines left out."""
     lines = [ln.rstrip("\r") for ln in linux_checks.without_kernel_lines(boot).split("\n")]
@@ -1354,7 +1355,9 @@ def card_check(boot: str) -> list[str]:
     assert first < last < mounted, boot[-3000:]
     checked = lines[first : last + 1]
     assert all(ln.startswith(linux_checks.FATCHECK_PREFIX) for ln in checked[1:-1]), checked
-    assert len(checked) > 2, checked  # fatcheck's outcome at least
+    assert len(checked) > 3, checked  # fatcheck's FAT size and outcome at least
+    assert checked[1].startswith(linux_checks.FATCHECK_READING), checked
+    assert checked[1].endswith(" KB of FAT"), checked
     return checked
 
 

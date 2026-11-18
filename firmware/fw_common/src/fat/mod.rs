@@ -238,6 +238,12 @@ impl<D: BlockDevice> Volume<D> {
         (SECTOR as u32) << self.cluster_shift
     }
 
+    /// Bytes of the FAT, every copy: what a check reads first (`check::run`).
+    #[cfg(feature = "fat-check")]
+    pub fn fat_bytes(&self) -> u64 {
+        ((self.fat_sectors as u64) << (self.num_fats - 1)) * SECTOR as u64
+    }
+
     fn is_cluster(&self, c: u32) -> bool {
         c >= 2 && c < self.cluster_end
     }

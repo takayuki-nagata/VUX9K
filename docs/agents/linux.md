@@ -242,7 +242,9 @@ small, and prefer an upstream driver and binding where one fits (the UART is ups
 - **fatcheck** (`linux_workspace/userland/fatcheck/`, package `vux9k-fatcheck`, on the card
   only) is `fw_common::fat::check` (firmware.md, "Firmware rules (the stages, `fw_common`,
   `fw_drivers`)", `fat-check`) with sysmon's Rust-and-C shape ("LEDs and the system monitor"):
-  `fatcheck [-n] DEVICE`, one line per finding (`fatcheck: ...`, the first
+  `fatcheck [-n] DEVICE`, first the FAT's size (`fatcheck: reading N KB of FAT`, every copy's:
+  its reads are most of the check's time, so a long check shows it is reading;
+  `linux_checks.FATCHECK_READING`), one line per finding (`fatcheck: ...`, the first
   `check::MAX_LINES`, then how many more), the outcome last (`fatcheck: clean, free clusters F
   of C[, dirty bit cleared]`, `repaired, lost clusters freed: N, ...`, `problems: N found, not
   repaired`, `error: ...`), exit 0 clean, 1 repaired, 2 problems, 3 error (a usage too). Its
