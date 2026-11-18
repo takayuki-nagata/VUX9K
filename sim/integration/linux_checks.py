@@ -97,12 +97,13 @@ BASE_COMMANDS = {
     "echo $USER $LOGNAME; pwd": (f"{USER} {USER}", f"\n{HOME}"),
     "ls -a $HOME": SKEL_FILES,
     # The shell and what it executes run as the login user in all ids, without supplementary
-    # groups (busybox has no setuid bit: docs/agents/linux.md, "Users and root": the Groups
-    # line ends after its tab, LF or CR LF alike to missing()); root's command as root
+    # groups (busybox has no setuid bit: docs/agents/linux.md, "Users and root"; the kernel
+    # ends the Groups line with a space after its list, so an empty one is a tab and a space,
+    # LF or CR LF alike to missing()); root's command as root
     "cat /proc/self/status": (
         f"Uid:\t{USER_ID}\t{USER_ID}\t{USER_ID}\t{USER_ID}",
         f"Gid:\t{USER_ID}\t{USER_ID}\t{USER_ID}\t{USER_ID}",
-        "Groups:\t\n",
+        "Groups:\t \n",
     ),
     f"{ROOT} cat /proc/self/status": ("Uid:\t0\t0\t0\t0", "Gid:\t0\t0\t0\t0"),
     # What the login user may not do: drop the caches (vuxctl drop) or signal init (reboot);

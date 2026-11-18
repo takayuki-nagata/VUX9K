@@ -147,10 +147,10 @@ def test_missing_takes_lf_and_cr_lf_alike():
     wanted = linux_checks.BASE_COMMANDS["cat /proc/self/status"]
     ids = "\t".join([str(linux_checks.USER_ID)] * 4)
     for end in ("\r\n", "\n"):
-        out = end.join(["cat /proc/self/status", f"Uid:\t{ids}", f"Gid:\t{ids}", "Groups:\t", "Kthread:\t0", ""])
+        out = end.join(["cat /proc/self/status", f"Uid:\t{ids}", f"Gid:\t{ids}", "Groups:\t ", "Kthread:\t0", ""])
         assert linux_checks.missing(out, wanted) == [], repr(out)
-        grouped = out.replace("Groups:\t" + end, "Groups:\t1000 " + end)
-        assert linux_checks.missing(grouped, wanted) == ["Groups:\t\n"], repr(grouped)
+        grouped = out.replace("Groups:\t " + end, "Groups:\t1000 " + end)
+        assert linux_checks.missing(grouped, wanted) == ["Groups:\t \n"], repr(grouped)
 
 
 def test_pids_from_busybox_ps():
