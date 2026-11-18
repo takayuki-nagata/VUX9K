@@ -316,8 +316,7 @@ together (sync-points.md).
   login gives a user its terminal: the shell's descriptors are open already, a program that
   opens the tty again needs it), `/sys/class/leds/led0`-`led5`'s `brightness` and `trigger`
   (the device tree's LEDs only, each directory opened once and its files chowned through it
-  with `fchownat`: sysfs' path walks, failed ones too, were part of the ~5M cycles `user_files`
-  and the shell's start in the home measured; ledctl, LED.PY, a user's sysmon's bar), `/proc/pagetypeinfo` 0444 (0400 from the kernel; procfs keeps
+  with `fchownat`, no walks of LEDs that don't exist; ledctl, LED.PY, a user's sysmon's bar), `/proc/pagetypeinfo` 0444 (0400 from the kernel; procfs keeps
   a chmod, `proc_setattr`; the tests' builtin probe). The block devices stay root's (`root dd`).
   **`/proc/sys` can't be given**: `proc_sys_setattr` refuses chown and chmod, so
   `drop_caches` goes through `vuxctl drop`, and init's sysmon stays root (a user's sysmon says
@@ -344,6 +343,18 @@ together (sync-points.md).
   /` first, and the prompt is `dev@vux9k:/$ ` from there on (`PROMPT_AT_ROOT`, `cleanup_prompts`:
   hw_linux's cleanup and paste, `test_linux.py`'s `umount_card` and `test_paste`), then `root
   umount /mnt/sd`. A reboot starts in the home again.
+- **What it costs at boot** (2026-11-18, the emulator, a second boot from `load_linux` with
+  the home and PYLIB on the card, against the root shell before it): the prompt at 264.3M
+  cycles instead of 251.0M (+0.74 s). +5.5M before `Run /init`: the initramfs is 22 KB larger
+  (busybox's fancy prompt, init's and vuxctl's code, `/etc/skel`), and the kernel unpacks it at
+  ~0.16M cycles a KB. +8M from the card's mount to hush's banner: init's `user_files` and the
+  shell's start in its home, the home's `.profile`, the larger busybox. Measured on the way
+  there, one thing removed at a time: libc's `setgroups` pulled `sysconf`, stdio and malloc into
+  init and vuxctl (riscv32 has no `setgroups32`, so uClibc checks the list against
+  `sysconf(_SC_NGROUPS_MAX)` and copies it; both now make the system call itself: vuxctl 23.5
+  KB -> 8.3 KB, init 27.7 KB -> 16.7 KB), and a Memory line in the motd read from
+  `/proc/meminfo` cost ~4.5M at every start of the shell (hush's `read` takes a byte per system
+  call) and was dropped. The first boot creates the home: ~3.3M more.
 
 ## LEDs and the system monitor
 
