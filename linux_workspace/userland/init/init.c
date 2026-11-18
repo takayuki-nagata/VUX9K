@@ -53,7 +53,8 @@
 #define CARD_DIR "/mnt/sd"
 #define CARD_WAIT_MS 5000
 // The login user (linux_workspace/buildroot/board/users.txt has the same name, ids and home;
-// sim/integration/linux_checks.py's USER, USER_ID, HOME and PROMPT follow them). vfat keeps no
+// sim/integration/linux_checks.py's USER, USER_ID, HOME and PROMPT follow them;
+// docs/agents/linux.md, "Users and root"). vfat keeps no
 // owners: the mount's uid and gid make every file on the card the user's, fmask and dmask 0022
 // every file executable (the card's scripts) and writable by the user only
 #define USER_NAME "dev"

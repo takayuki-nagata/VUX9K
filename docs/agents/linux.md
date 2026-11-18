@@ -212,7 +212,8 @@ small, and prefer an upstream driver and binding where one fits (the UART is ups
 - The card is found after the driver probes, in the background (mmc's rescan work), so it can
   appear after init has started: whatever uses it at boot waits for `/dev/mmcblk0p1`.
 - **Init mounts it on `/mnt/sd`** ("Init": it waits up to 5 s for `/dev/mmcblk0p1`, then mounts
-  it vfat and prints `init: /dev/mmcblk0p1 mounted on /mnt/sd`, or `init: no card`).
+  it vfat, the files the login user's, and prints `init: /dev/mmcblk0p1 mounted on /mnt/sd`, or
+  `init: no card`; "Users and root").
 - **Writes**: busybox has `sync` and `dd`. The stages read what vfat writes (long names
   beside the 8.3 ones, lowercase flags, deleted entries, fragmented files), but only a
   clean card: a file whose chain doesn't match its size (a write cut off) is a `BadChain` to
@@ -230,12 +231,16 @@ exec needed. Init does without exec what the inittab and buildroot's `/init` scr
 - devtmpfs on `/dev` (the kernel mounts it only for a root that is not an initramfs; buildroot
   installs its `/init` script only where there is none), the console on fds 0-2, proc, sysfs
   (the LED class; nothing mounted it once busybox init and its inittab were gone);
-- the SD card on `/mnt/sd` ("The SD card");
+- the SD card on `/mnt/sd` ("The SD card"), its files the login user's (`uid=1000,gid=1000,
+  fmask=0022,dmask=0022`), and the user's home on it, created when missing ("Users and root");
+- what the login user needs of root's files: the console's tty, the LEDs, `/proc/pagetypeinfo`
+  ("Users and root");
 - the login shell `-/bin/sh` (it reads `/etc/profile`) in its own session with the console as
-  controlling tty, started again when it exits, after a second if it lived less (a failing
-  exec would loop); every orphan reaped;
-- SIGTERM, SIGUSR1 and SIGUSR2 (what busybox's `reboot`, `halt` and `poweroff` send to process 1
-  when it isn't busybox init): every process sent SIGTERM, then SIGKILL, and their ends waited for
+  controlling tty, as the login user `dev` (every id, no supplementary groups) in its home on
+  the card (in `/` without the card), started again when it exits, after a second if it lived
+  less (a failing exec would loop); every orphan reaped;
+- SIGTERM, SIGUSR1 and SIGUSR2 (what `reboot`, `halt` and `poweroff` send to process 1: vuxctl's
+  names, as busybox's applets did when it isn't busybox init; "Users and root"): every process sent SIGTERM, then SIGKILL, and their ends waited for
   (2 s at most) before init writes again: the login shell, a session leader with the console as
   its controlling tty, hangs the tty up as it ends, which flushes what the tty holds (the
   emulator lost init's `syncing, unmounting` line so); then sync, umount the card, `tcdrain` on
@@ -249,8 +254,8 @@ exec needed. Init does without exec what the inittab and buildroot's `/init` scr
   (firmware.md, "Firmware rules (the stages, `fw_common`, `fw_drivers`)"). `halt` and `poweroff`
   end in upstream's `default_power_off` (the hart in a `wfi` loop): nothing on the board cuts
   its power, and Button S1 starts the boot again.
-- the system monitor `/usr/sbin/sysmon` ("LEDs and the system monitor") beside the shell, in
-  its own session, stdin `/dev/null`, its output on the console: when it dies (a signal other
+- the system monitor `/usr/sbin/sysmon` ("LEDs and the system monitor") beside the shell, as
+  root (its reclaim writes `drop_caches`), in its own session, stdin `/dev/null`, its output on the console: when it dies (a signal other
   than SIGTERM/SIGINT, or a status other than 0: `init: /usr/sbin/sysmon killed by signal 11`)
   init starts it again 5 s later (`alarm`), twice as late after each end within a minute of
   its start (an exec that fails, up to 320 s); when it was stopped (`kill <pid>`, it ends with
@@ -259,6 +264,62 @@ exec needed. Init does without exec what the inittab and buildroot's `/init` scr
   sleep would otherwise wait for the next child's end (an idle shell: never).
 No inittab any more (`board/post-build.sh` removes it): a process that should run beside the
 shell (a daemon) is started, and restarted, by init; what it does stays out of process 1.
+
+## Users and root
+
+The login shell runs as **`dev`** (uid and gid 1000, home `/mnt/sd/home/dev`), not root; root
+is one small setuid program away. The name, ids and home are in `init.c` (`USER_*`),
+`board/users.txt` (buildroot's users table: `/etc/passwd`, `/etc/group`, the password locked)
+and `linux_checks` (`USER`, `USER_ID`, `HOME`, the prompts): `test_linux_checks.py` holds them
+together (sync-points.md).
+- **vuxctl** (`linux_workspace/userland/vuxctl/`, package `vux9k-vuxctl`, in the initramfs,
+  `/usr/sbin/vuxctl` mode **4750 root:dev**: only root and the group `dev` run it) does what
+  the user may do as root, by the name it was run by: `reboot`, `halt`, `poweroff` (`/sbin/`)
+  signal init; `root [COMMAND...]` (`/usr/bin/root`) runs a command as root by the PATH, or
+  without one a login shell as root in `/root` (`HOME=/root`, prompt `root@vux9k:~# `; `exit`
+  returns to dev's shell); `vuxctl drop N` writes `drop_caches` (MicroPython's launcher);
+  `vuxctl sysmon [off | ARGS]` stops every sysmon, waits for its end, and starts one as root as
+  init does (ledctl's modes, the tests). No password: busybox's `su`, `login` and `passwd` would
+  bring `getpwnam` and `crypt` into busybox, whose exec must stay order 6 ("Memory budget").
+  Its other names are **hard links**, not symbolic ones: in ramfs a symbolic link's target
+  takes a page of its own (`page_symlink`), 4 KB of RAM for good per link (busybox's applet
+  links each cost one); the cpio keeps hard links (rsync `-H`, newc) and the kernel's
+  unpacking links them (`init/initramfs.c`, `maybe_link`). No stdio, no `opendir`/`readdir`
+  (malloc) and no `execvp`: with them it was 23,688 B, against init's ~13 KB.
+- **buildroot installs busybox setuid root** (`busybox.mk`'s `BUSYBOX_PERMISSIONS`, 4755)
+  while busybox's `FEATURE_SUID` is off, so every applet ran with the effective id root, dev's
+  shell included: a user that is root in all but name. `vux9k-vuxctl`'s PERMISSIONS set
+  `/bin/busybox` back to 755. That works by **order**: buildroot evaluates its own
+  `package/*/*.mk` before an external tree's, each package appends its PERMISSIONS to the table
+  as it is evaluated, and makedevs applies the table's lines in order, so the later line wins.
+  `linux_checks.BASE_COMMANDS` checks it: `cat /proc/self/status` shows `Uid: 1000` in all four
+  ids and no groups, `root cat /proc/self/status` 0.
+- **What init gives the user** (`user_files`): `/dev/console` and `/dev/ttyLXU0` (chown, as
+  login gives a user its terminal: the shell's descriptors are open already, a program that
+  opens the tty again needs it), every `/sys/class/leds/led*/brightness` and `trigger` (ledctl,
+  LED.PY, a user's sysmon's bar), `/proc/pagetypeinfo` 0444 (0400 from the kernel; procfs keeps
+  a chmod, `proc_setattr`; the tests' builtin probe). The block devices stay root's (`root dd`).
+  **`/proc/sys` can't be given**: `proc_sys_setattr` refuses chown and chmod, so
+  `drop_caches` goes through `vuxctl drop`, and init's sysmon stays root (a user's sysmon says
+  `sysmon: cannot write /proc/sys/vm/drop_caches` and reclaims nothing; `LED_COMMANDS` runs one
+  with `-r 0`). dev can't signal init (`kill -0 1` is refused: `BASE_COMMANDS`), nor root's
+  processes: tests that stop init's sysmon use `root kill` or `vuxctl sysmon`.
+- **The home is on the card** (vfat keeps no owners: the mount's `uid`/`gid` make every file
+  dev's, `fmask`/`dmask` 0022 keep them executable and writable by dev only). When the mounted
+  card has no `home/dev`, init creates `/mnt/sd/home` and it, copies `/etc/skel`'s regular files
+  into it (`post-build.sh`: a commented `.profile` and `hello.sh`, a page of RAM each: keep them
+  few) and says `init: created /mnt/sd/home/dev`; an existing home is left alone. The shell
+  starts in the home when that is on the card (another device than `/`'s), otherwise in `/`:
+  buildroot's mkusers also makes an empty `/mnt/sd/home/dev` in the initramfs, under the mount
+  point, which the card hides, and without the card that RAM directory is all there is (HOME
+  still names it). `/etc/profile` sources a readable `$HOME/.profile` last. `/run` is 1777
+  (the card's `pylib` writes `/run/pylib.ver` as dev). `test_linux.py`'s `test_home_creation`
+  boots a card without the home, then the same card with a line added to `.profile`.
+- **The prompt** is `dev@vux9k:~$ ` (`linux_checks.PROMPT`): `\w` shows the home as `~`. The
+  shell's working directory on the card keeps `umount /mnt/sd` busy, so `CARD_CLEANUP` does `cd
+  /` first, and the prompt is `dev@vux9k:/$ ` from there on (`PROMPT_AT_ROOT`, `cleanup_prompts`:
+  hw_linux's cleanup and paste, `test_linux.py`'s `umount_card` and `test_paste`), then `root
+  umount /mnt/sd`. A reboot starts in the home again.
 
 ## LEDs and the system monitor
 
@@ -426,7 +487,8 @@ paths (`test_linux.py`'s `test_record_measurements`), the board's `hw_linux.py` 
 ## Userland packages
 
 This repository's own programs are buildroot packages of the external tree, one per program
-(the first: `vux9k-memprobe`, which `linux_checks.COMMANDS` runs):
+(the first: `vux9k-memprobe`, which `linux_checks.COMMANDS` runs; in the initramfs `vux9k-init`,
+`vux9k-sysmon` and the setuid `vux9k-vuxctl`, "Users and root"):
 - The source is in `linux_workspace/userland/<name>/` (with a `Makefile` that builds from
   buildroot's `CC`/`CFLAGS`/`LDFLAGS`); the package in
   `linux_workspace/buildroot/package/<pkg>/` (`Config.in` and `<pkg>.mk`: `generic-package`,
@@ -453,7 +515,9 @@ This repository's own programs are buildroot packages of the external tree, one 
   120 KB; with `read`/`write` and its own number parsing it is 4 KB ("Memory budget": the
   libc this toolchain has).
 - **Install into the initramfs, the card, or both.** `INSTALL_TARGET_CMDS` puts the program in
-  the initramfs (every byte there is RAM for good: the memory table shows it). For the card,
+  the initramfs (every byte there is RAM for good: the memory table shows it; every file and
+  every symbolic link takes at least a page, so a program's other names are hard links,
+  "Users and root"). For the card,
   `INSTALL_IMAGES_CMDS` installs it into buildroot's `images/sd/VUX9K/LINUX/BIN/`, which `make
   linux-dist` copies as it is into its tree (with each file's size and sha256 in
   `MANIFEST.json`'s `card_files`, and `SHA256SUMS`): the card's programs go with the kernel
@@ -560,17 +624,19 @@ each use** (package `vux9k-bbtools`, `linux_workspace/userland/bbtools/`), in
   first exec of ...` lines.
 - The memory table has a row for them (`sizes` in make linux-dist's `MANIFEST.json`, each by
   its name): they are RAM only while one runs.
-- **The terminal**: `/etc/profile` (`board/post-build.sh`) exports `HOME=/mnt/sd` (the card:
-  the initramfs is RAM, lost at a reset), `EDITOR=vi`, `TERM=vt100` and `MICROPYPATH`
-  ("MicroPython"), sets PS1 to user@host:dir (busybox's `FEATURE_EDITING_FANCY_PROMPT`; hush
-  ignores PS1 without it; the user from `$USER`, not `\u`, whose getpwuid reads `/etc/passwd`
-  at every prompt), shows the motd (an `echo` in the profile, not a file read with `read`: hush's
+- **The terminal**: `/etc/profile` (`board/post-build.sh`) exports `EDITOR=vi`, `TERM=vt100`
+  and `MICROPYPATH` ("MicroPython"); HOME, USER and LOGNAME are init's (dev's home on the card,
+  where files stay: the initramfs is RAM, lost at a reset) or vuxctl root's (`/root`). It sets
+  PS1 to user@host:dir (busybox's `FEATURE_EDITING_FANCY_PROMPT`; hush ignores PS1 without it;
+  the user from `$USER` as the profile runs, not `\u`, whose getpwuid reads `/etc/passwd` at
+  every prompt), shows the motd (an `echo` in the profile, not a file read with `read`: hush's
   `read` takes a system call a byte, with a ppoll and two sigprocmasks around each, and the
   motd's ~180 bytes read so were ~700 system calls at every start of the shell, the likely
-  bulk of the ~23M cycles, ~1.3 s, the boot to the prompt took more with them) and MemFree (`/proc/meminfo`'s first two
-  lines with builtins), sources the card's
-  `pylib` once a boot, and doesn't cd: the prompt is `root@vux9k:/# `, which
-  `linux_checks.PROMPT` and `hw_linux.py` wait for (`linux_checks.BASE_COMMANDS` checks the
+  bulk of the ~23M cycles, ~1.3 s, the boot to the prompt took more with them) and MemFree
+  (`/proc/meminfo`'s first two lines with builtins), sources the card's `pylib` once a boot,
+  then a readable `$HOME/.profile`. The shell starts in the home: the prompt is
+  `dev@vux9k:~$ `, `dev@vux9k:/$ ` after a `cd /` ("Users and root"), which
+  `linux_checks.PROMPT`/`PROMPT_AT_ROOT` and `hw_linux.py` wait for (`linux_checks.BASE_COMMANDS` checks the
   values). The console has no size (TIOCGWINSZ is 0x0
   on a serial port), so vi asks the terminal (`ESC [ 6 n`, `FEATURE_VI_ASK_TERMINAL`) and waits
   100 ms for its answer; a key typed before its screen is drawn is lost, and with no answer
@@ -603,9 +669,9 @@ each use** (package `vux9k-bbtools`, `linux_workspace/userland/bbtools/`), in
   shell's block before bbawk's (binfmt_flat's `begin_new_exec` comes before its allocation): a
   shell and awk at once would need two order-6 blocks. This hush has no functions, no `$( )`,
   no `$(( ))` and no sleep, so ledctl is builtins and `${var#pattern}`; a `ps` or `sleep` would
-  be a second busybox beside the script's. vfat keeps no modes: init mounts the card without
-  options, so fmask is init's umask (0022) and every file is 0755, executable (`cat
-  /proc/mounts` shows `fmask=0022`). The names are 8.3 without an extension (the `.mk` stops at
+  be a second busybox beside the script's. vfat keeps no modes or owners: init mounts the card
+  with `uid=1000,gid=1000,fmask=0022,dmask=0022`, so every file is dev's and 0755, executable
+  (`cat /proc/mounts` shows them; "Users and root"). The names are 8.3 without an extension (the `.mk` stops at
   another); `make_linux_dist.py` refuses a script with CR LF lines (its `#!` line would name
   `/bin/sh` and a CR). `linux_checks.SCRIPT_COMMANDS` runs them (`test_script_command`;
   in `COMMANDS`, so `hw_linux.py` too; `test_ledctl_modes` the modes, whose sysmon lines come

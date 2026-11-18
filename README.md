@@ -354,14 +354,20 @@ soft-resets the SoC (upstream's `syscon-reboot` on GPIO `0xC`): the first stage 
 second stage from the card, and `linux` there boots the kernel again. `halt` and `poweroff`
 stop the CPU after the same unmount; Button S1 (the board's reset) then starts the boot again.
 On the board (`make test-hw-linux`, 2026-11-14) the 3.7 MB Image loads in ~15 s and the
-kernel reaches busybox's shell ~13 s later: ~29 s from the bitstream's load. The kernel drives
+kernel reaches busybox's shell ~13 s later: ~29 s from the bitstream's load. The shell runs as
+the user `dev` (uid 1000; no login, no password), in its home on the card, `/mnt/sd/home/dev`,
+which Linux creates at the first boot from a card without it (with a `.profile`, read at each
+start of the shell, and a sample `hello.sh`); the prompt is `dev@vux9k:~$ `. Every file on the
+card is `dev`'s. Root is `root COMMAND` (a command as root, e.g. `root umount /mnt/sd` after a
+`cd /`) or `root` alone (a root shell, prompt `root@vux9k:~# `, `exit` back); `reboot`,
+`halt` and `poweroff` work as `dev`. The kernel drives
 the SD card itself (upstream `mmc_spi` on this tree's driver for the SPI master, polled) and
 mounts its FAT32 partition on `/mnt/sd`, read and write; the stages read what it writes.
 The board's six LEDs are the kernel's LED class: `/sys/class/leds/led0` (the kernel's
 `heartbeat` trigger, faster under load), `led1`-`led4`, the bar of `sysmon`, a system monitor
 (Rust) that init starts at boot, and `led5` (`mmc0`: the card's accesses). The bar shows the CPU's
 use in quarters, and with the button S2 the memory in use and then the 1-minute load
-(`sysmon -m cpu|mem|load -i MS -v`; `kill` it to free its LEDs). Any LED takes another trigger
+(`sysmon -m cpu|mem|load -i MS -v`; init's runs as root: `ledctl off` stops it and frees its LEDs). Any LED takes another trigger
 (`echo timer > /sys/class/leds/led0/trigger`, `none`) or a value (`echo 1 > .../brightness`).
 The text tools are small busyboxes in `\VUX9K\LINUX\BIN\` on the card, run by their applets'
 names: `vi` and `less`, `grep`/`egrep`, `sed`, `sort`/`uniq`/`cut`/`tr`/`tail`, `awk`, `expr`/`dc`,
@@ -372,8 +378,8 @@ sysmon's mode, `ledctl cpu|mem|load|off`), and `python`, which runs MicroPython 
 dropping the kernel's caches first when it sees no free 512 kB block of RAM for it; if the
 kernel still finds none, the console shows its allocation failure and `MPY` dies with SIGSEGV:
 reboot (run it as a command of its own: in a subshell `( ... )` or a pipeline `... | python`
-the extra shells take that memory). The login shell has `HOME=/mnt/sd`, `EDITOR=vi` and
-`TERM=vt100`; vi writes LF lines. Type at the shell with `vux_tool.py monitor` (above): its
+the extra shells take that memory). The login shell has `HOME=/mnt/sd/home/dev`, `EDITOR=vi`
+and `TERM=vt100`; vi writes LF lines. Type at the shell with `vux_tool.py monitor` (above): its
 pacing keeps a paste from overrunning the UART's RX FIFO and leaves vi's arrow keys whole;
 without it (`--paste-gap-ms 0`, or a terminal program sending at full speed) a paste of more
 than a few lines loses bytes.

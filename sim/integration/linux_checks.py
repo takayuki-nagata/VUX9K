@@ -97,8 +97,8 @@ BASE_COMMANDS = {
     "echo $USER $LOGNAME; pwd": (f"{USER} {USER}", f"\n{HOME}"),
     "ls -a $HOME": SKEL_FILES,
     # The shell and what it executes run as the login user in all ids, without supplementary
-    # groups (busybox has no setuid bit: package vux9k-vuxctl's PERMISSIONS); root's command
-    # as root
+    # groups (busybox has no setuid bit: docs/agents/linux.md, "Users and root"); root's
+    # command as root
     "cat /proc/self/status": (
         f"Uid:\t{USER_ID}\t{USER_ID}\t{USER_ID}\t{USER_ID}",
         f"Gid:\t{USER_ID}\t{USER_ID}\t{USER_ID}\t{USER_ID}",
