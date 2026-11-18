@@ -3294,35 +3294,41 @@ mod check {
 
     #[test]
     fn power_loss_during_a_repair() {
-        for name in ["mkfs_s1", "mkfs_s8_1fat"] {
-            let (img, _) = lost_only(name);
-            let (_, _, d) = run_on(disk(img.clone()), true, 64, 8192);
-            let d = d.unwrap();
-            let (writes, fixed) = (d.writes, d.img);
-            assert!(writes >= 4, "{name}");
-            for limit in 0..writes {
-                let d = MemDisk {
-                    write_limit: Some(limit),
-                    ..disk(img.clone())
-                };
-                let (r, _, d) = run_on(d, true, 64, 8192);
-                assert!(
-                    matches!(r.outcome, Outcome::Error(FatError::Io(_))),
-                    "{name} cut {limit}"
-                );
-                let cut = d.unwrap().img;
-                // What the cut left: lost clusters at most, no problem
-                let (r, lines, _) = check(cut.clone(), false);
-                assert_eq!(r.problems(), 0, "{name} cut {limit}: {lines:?}");
-                // The next repair finishes the job, to the same image
-                let (r, _, again) = check(cut, true);
-                assert!(
-                    matches!(r.outcome, Outcome::Repaired | Outcome::Clean),
-                    "{name} cut {limit}"
-                );
-                assert!(again == fixed, "{name} cut {limit}");
-                let (r, _, _) = check(again, false);
-                assert_eq!(r.outcome, Outcome::Clean, "{name} cut {limit}");
+        // One window (64 bytes: 512 clusters) and 8 KB reads; 8 clusters a window and a
+        // sector per copy, where the repair walks the earlier windows again
+        for (bitmap, chunk) in [(64, 8192), (1, 1024)] {
+            for name in ["mkfs_s1", "mkfs_s8_1fat"] {
+                let at = std::format!("{name} ({bitmap} B windows)");
+                let (img, _) = lost_only(name);
+                let (_, _, d) = run_on(disk(img.clone()), true, bitmap, chunk);
+                let d = d.unwrap();
+                let (writes, fixed) = (d.writes, d.img);
+                assert!(writes >= 4, "{at}");
+                for limit in 0..writes {
+                    let d = MemDisk {
+                        write_limit: Some(limit),
+                        ..disk(img.clone())
+                    };
+                    let (r, _, d) = run_on(d, true, bitmap, chunk);
+                    assert!(
+                        matches!(r.outcome, Outcome::Error(FatError::Io(_))),
+                        "{at} cut {limit}"
+                    );
+                    let cut = d.unwrap().img;
+                    // What the cut left: lost clusters at most, no problem
+                    let (r, lines, _) = run_on(disk(cut.clone()), false, bitmap, chunk);
+                    assert_eq!(r.problems(), 0, "{at} cut {limit}: {lines:?}");
+                    // The next repair finishes the job, to the same image
+                    let (r, _, again) = run_on(disk(cut), true, bitmap, chunk);
+                    assert!(
+                        matches!(r.outcome, Outcome::Repaired | Outcome::Clean),
+                        "{at} cut {limit}"
+                    );
+                    let again = again.unwrap().img;
+                    assert!(again == fixed, "{at} cut {limit}");
+                    let (r, _, _) = check(again, false);
+                    assert_eq!(r.outcome, Outcome::Clean, "{at} cut {limit}");
+                }
             }
         }
     }
