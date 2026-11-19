@@ -300,7 +300,10 @@ exec needed. Init does without exec what the inittab and buildroot's `/init` scr
   installs its `/init` script only where there is none), the console on fds 0-2, proc, sysfs
   (the LED class; nothing mounted it once busybox init and its inittab were gone);
 - the SD card on `/mnt/sd` ("The SD card"), its files the login user's (`uid=1000,gid=1000,
-  fmask=0022,dmask=0022`), and the user's home on it, created when missing ("Users and root");
+  fmask=0022,dmask=0022`), long names as UTF-8 (`utf8`, which needs no NLS table: vfat's own
+  conversion; `iocharset=utf8` is the one its documentation advises against; `shortname=mixed`
+  and `errors=remount-ro` are vfat's defaults), the clock set from the card ("Time"), and the
+  user's home on it, created when missing ("Users and root");
   before that, a card that was not cleanly unmounted checked by the card's fatcheck ("The SD
   card"; ~1.2 KB of init's code and strings, a host compile's estimate);
 - what the login user needs of root's files: the console's tty, the LEDs, `/proc/pagetypeinfo`
@@ -334,6 +337,44 @@ exec needed. Init does without exec what the inittab and buildroot's `/init` scr
   sleep would otherwise wait for the next child's end (an idle shell: never).
 No inittab any more (`board/post-build.sh` removes it): a process that should run beside the
 shell (a daemon) is started, and restarted, by init; what it does stays out of process 1.
+
+## Time
+
+The SoC has no real-time clock, so Linux's clock starts at 1970 at every boot. The card keeps
+the time instead (`linux_workspace/userland/common/vuxclock.h`, shared by init and vuxctl,
+whose packages put that directory on the include path): `VUX9K/LINUX/CLOCK`, one line `EPOCH
+OFFSET MTIME` (seconds since 1970 UTC, the time zone's offset east of UTC in minutes, the
+CLINT's mtime at EPOCH; `linux_checks.CLOCK_FILE`).
+- **settime** (vuxctl's name, `/usr/bin/settime`): `settime EPOCH [OFFSET]` sets the clock and
+  writes the file (`fsync`), and says `settime: time zone offset N minutes from the next boot`
+  when the offset is new (`linux_checks.SETTIME_OFFSET_NOTE`). Without the card it only sets the
+  clock. `vux_tool.py linux-time` types it at the shell's prompt with the host's clock and
+  offset (`vux_tool.linux_time`: Ctrl+U and an empty line first, and nothing typed unless a
+  prompt answers, `LINUX_PROMPT`; the line in 8-byte chunks, each after the echo of the ones
+  before: `linux_send_line`, which `hw_linux.send_line` is).
+- **riscv32 has only the 64-bit time system calls** (no `settimeofday`; uClibc's `time_t` is 32
+  bits here): vuxclock.h calls `clock_settime64`/`clock_gettime64` itself.
+- **init** sets the clock from the file after the card's mount (`restore_clock`): EPOCH, plus
+  the seconds mtime counted since MTIME when mtime is at or past it (only a soft reset came
+  between: `reboot` keeps the CLINT counting through the stages and `linux`'s load; `init: clock
+  from the card, +N`, `linux_checks.CLOCK_ADDED`), else EPOCH alone (a power cut or a bitstream
+  load restarted mtime: `init: clock from the card, as last saved`, `CLOCK_AS_SAVED`; a cut
+  before the save loses the time since the last one). mtime is read at its physical address,
+  `0x2000_BFF8` (the CPU has no PMP: U-mode reaches the CLINT; a copy of `fw_common::map`'s, in
+  sync-points.md's CLINT row), its rate from the device tree's `timebase-frequency` in sysfs.
+  With a non-zero offset init unmounts the card and mounts it again with `time_offset=OFFSET`
+  (a remount doesn't change it: `fat_reconfigure` handles only read-only), and the login
+  shell gets `TZ=UTC-H[:MM]` (POSIX names the offset west). A card without the file (no
+  settime yet) keeps 1970 and the plain mount. At a reboot, halt or poweroff init writes the
+  file again, after the processes are gone and before the umount (`save_clock`), only where
+  it exists. Nothing writes it periodically: a power cut loses the time since the last save
+  (each write is a card write, and a window for a cut).
+- `date` is bbfiles' (the card): no applet that reads the clock is in the initramfs' busybox.
+  `test_linux.py`'s `test_clock` boots a card without the file, runs linux-time (a host clock
+  in emulated time), reboots (the clock + N, `TZ`, `time_offset`, a file's FAT time in local
+  time) and boots the card on a new SoC (as last saved); `hw_linux.py` runs linux-time after
+  the boot and reads the clock again after its reboot (`[CLOCK]` lines; on the emulator's CLI
+  only printed, its time isn't the host's).
 
 ## Users and root
 
@@ -679,7 +720,7 @@ each use** (package `vux9k-bbtools`, `linux_workspace/userland/bbtools/`), in
 | `bbsort` | sort, uniq, cut, tr, tail |
 | `bbawk` | awk |
 | `bbcalc` | expr, dc |
-| `bbfiles` | find, xargs, diff, cmp, stty |
+| `bbfiles` | find, xargs, diff, cmp, stty, date |
 | `bbtar` | tar (no compression; "MicroPython") |
 
 - **Each is built from `common.config` and its own fragment over allnoconfig**
@@ -786,13 +827,14 @@ each use** (package `vux9k-bbtools`, `linux_workspace/userland/bbtools/`), in
   `PYLIB.TAR`: "MicroPython"), `python` (MicroPython's launcher: "MicroPython"; its commands
   are `MPY_COMMANDS`, not `SCRIPT_COMMANDS`) and `ledctl` (each LED's trigger, `ledctl LED TRIGGER`, `ledctl
   cpu|mem|load` stops the running sysmon, waits for it to exit, which frees the button's line,
-  and starts one in that mode; `ledctl off`). `#!/bin/sh`: the kernel's `BINFMT_SCRIPT`
+  and starts one in that mode; `ledctl off`), `help` (the distribution's page, one echo: hush's
+  `help` builtin is off, so the name reaches the PATH). `#!/bin/sh`: the kernel's `BINFMT_SCRIPT`
   executes the initramfs' busybox (order 6) for them. meminfo `exec`s awk, which frees the
   shell's block before bbawk's (binfmt_flat's `begin_new_exec` comes before its allocation): a
   shell and awk at once would need two order-6 blocks. This hush has no functions, no `$( )`,
   no `$(( ))` and no sleep, so ledctl is builtins and `${var#pattern}`; a `ps` or `sleep` would
   be a second busybox beside the script's. vfat keeps no modes or owners: init mounts the card
-  with `uid=1000,gid=1000,fmask=0022,dmask=0022`, so every file is dev's and 0755, executable
+  with `uid=1000,gid=1000,fmask=0022,dmask=0022,utf8`, so every file is dev's and 0755, executable
   (`cat /proc/mounts` shows them; "Users and root"). The names are 8.3 without an extension (the `.mk` stops at
   another); `make_linux_dist.py` refuses a script with CR LF lines (its `#!` line would name
   `/bin/sh` and a CR). `linux_checks.SCRIPT_COMMANDS` runs them (`test_script_command`;

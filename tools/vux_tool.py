@@ -11,6 +11,7 @@ For the two-stage boot on the Tang Nano 9K and its emulator:
   and installing a second stage as \\VUX9K\\STAGE2.BIN (install-stage2),
 - the second stage's prompt: files on the card (ls, mkdir, put) and starting an application
   (run-app),
+- Linux's shell on the board's console: its clock set from the host's (linux-time),
 - transfer v2 (send_upload_v2) and the functions the tests use.
 """
 
@@ -18,6 +19,7 @@ import argparse
 import binascii
 import glob
 import os
+import re
 import struct
 import sys
 import time
@@ -753,6 +755,115 @@ def install_stage2(ser, data, unchecked=False, timeout=30.0):
     return line
 
 
+# ----- Linux's shell on the console (docs/agents/linux.md) -----
+
+# A kernel line spliced into the console's output (printk's timestamp; the test scripts'
+# linux_checks.KERNEL_LINE, held to it by sim/emu/test_linux_checks.py)
+LINUX_KERNEL_LINE = re.compile(r"\[ *\d+\.\d{6}\] [^\r\n]*\r?\n")
+# The shell's prompt at the end of the output: user@vux9k:dir$ (root: #), the profile's PS1
+# (linux_checks.PROMPT, PROMPT_AT_ROOT and ROOT_PROMPT match it)
+LINUX_PROMPT = re.compile(r"[a-z_][a-z0-9_-]*@vux9k:[^\r\n]*[$#] $")
+# A command line goes in chunks of this many bytes, each once the shell has echoed the line up
+# to it: Linux's liteuart polls the 32-byte RX FIFO on the timer tick (HZ 100), and the host's
+# clock doesn't say when its bytes reach the UART (a busy host, the emulator's CLI)
+LINUX_SEND_CHUNK = 8
+LINUX_ECHO_TIMEOUT = 10.0
+# Ctrl+U: busybox's line editing drops what the line holds before the cursor
+LINUX_KILL_LINE = b"\x15"
+
+
+class LinuxShellError(Exception):
+    """No shell prompt on the console (a program running, the second stage, nothing), or a
+    command's echo that didn't come."""
+
+
+def linux_without_kernel_lines(text):
+    return LINUX_KERNEL_LINE.sub("", text)
+
+
+def linux_read_until(ser, token, timeout, text=""):
+    """The console's text up to and including token (a str, or a compiled pattern that must
+    match at the end), looked for without the kernel's lines; the text as it came. Raises
+    TimeoutError with what came."""
+    end = time.monotonic() + timeout
+
+    def found():
+        clean = linux_without_kernel_lines(text)
+        return token.search(clean) if isinstance(token, re.Pattern) else token in clean
+
+    while not found():
+        if time.monotonic() >= end:
+            what = getattr(token, "pattern", token)
+            raise TimeoutError(f"{what!r} not received within {timeout} s; got {text[-600:]!r}")
+        c = ser.read(256)
+        if c:
+            text += c.decode("utf-8", errors="replace")
+    return text
+
+
+def linux_send_line(ser, line, chunk=LINUX_SEND_CHUNK, echo_timeout=LINUX_ECHO_TIMEOUT):
+    """A command line at the shell's prompt in chunk-byte chunks, each sent once the console
+    has echoed the line up to it (the LF's echo isn't waited for). Returns what the console
+    sent meanwhile; raises TimeoutError without the echo."""
+    data = line + "\n"
+    text = ""
+    for i in range(0, len(data), chunk):
+        ser.write(data[i : i + chunk].encode())
+        ser.flush()
+        if i + chunk < len(data):
+            echo = data[: i + chunk]
+            try:
+                text = linux_read_until(ser, echo, echo_timeout, text)
+            except TimeoutError as e:
+                raise TimeoutError(f"no echo of {echo!r} within {echo_timeout} s; got {text[-600:]!r}") from e
+    return text
+
+
+def linux_prompt(ser, timeout=3.0):
+    """Make sure the console is at the shell's prompt: what the line holds dropped (Ctrl+U),
+    then an empty line, which the shell answers with a new prompt. Returns the text read;
+    raises LinuxShellError when no prompt came (a program holds the console: vi, python, the
+    second stage), so that nothing is typed into it."""
+    drain_serial(ser, timeout=0.05)
+    ser.write(LINUX_KILL_LINE + b"\n")
+    ser.flush()
+    try:
+        return linux_read_until(ser, LINUX_PROMPT, timeout)
+    except TimeoutError as e:
+        raise LinuxShellError(f"no Linux shell prompt on the console ({e})") from None
+
+
+def host_utc_offset_min(t=None):
+    """The host's time zone's offset east of UTC at t (now by default), in minutes."""
+    return (time.localtime(t).tm_gmtoff or 0) // 60
+
+
+def linux_time(ser, offset_min=None, timeout=10.0):
+    """At Linux's shell prompt: the board's clock set to the host's, with `settime EPOCH
+    OFFSET` (vuxctl: the clock, and the card's VUX9K/LINUX/CLOCK, from which init sets it at
+    each boot; the offset, minutes east of UTC, the host's by default, is vfat's time_offset
+    and the shell's TZ from the next boot). Returns settime's output (empty, or its note that
+    the time zone changes at the next boot); raises LinuxShellError without a prompt, or when
+    settime fails."""
+    linux_prompt(ser)
+    # The second the line reaches the shell: it takes a few polls of the console's 10 ms
+    epoch = int(time.time() + 0.5)
+    if offset_min is None:
+        offset_min = host_utc_offset_min(epoch)
+    line = f"settime {epoch} {offset_min}"
+    try:
+        text = linux_send_line(ser, line)
+        text = linux_read_until(ser, LINUX_PROMPT, timeout, text)
+    except TimeoutError as e:
+        raise LinuxShellError(str(e)) from None
+    out = linux_without_kernel_lines(text)
+    out = out[out.find(line) + len(line) :]
+    out = LINUX_PROMPT.sub("", out).strip()
+    if "usage:" in out or "vuxctl:" in out or "not found" in out:
+        raise LinuxShellError(f"settime failed: {out}")
+    return out
+
+
 # =====================================================================
 # CLI Command Wrappers
 # =====================================================================
@@ -1041,6 +1152,17 @@ def cmd_linux(args):
         ser.close()
 
 
+def cmd_linux_time(args):
+    ser = open_port(args.port, baudrate=args.baud)
+    try:
+        out = linux_time(ser, offset_min=args.offset)
+        print(out or "clock set")
+    except LinuxShellError as e:
+        sys.exit(str(e))
+    finally:
+        ser.close()
+
+
 def main():
     parser = argparse.ArgumentParser(description="VUX9K Host Tooling")
     parser.add_argument("--port", default="auto", help="Serial/FTDI port URL (default: auto)")
@@ -1130,6 +1252,16 @@ def main():
         help="seconds for the load, to the [LINUX] line (default: 600; ~70 cycles a byte: a 3.2 MB Image takes ~13 s)",
     )
 
+    sub_ltime = subparsers.add_parser(
+        "linux-time",
+        help="Set Linux's clock to the host's (types settime at the shell's prompt; the card keeps it)",
+    )
+    sub_ltime.add_argument(
+        "--offset",
+        type=int,
+        help="time zone offset east of UTC in minutes (default: the host's; applied from the next boot)",
+    )
+
     args = parser.parse_args()
     if args.command == "linux" and args.dtb is None and args.image is not None:
         parser.error("linux takes both files (IMAGE DTB) or neither")
@@ -1172,6 +1304,8 @@ def _dispatch(args):
         cmd_run_app(args)
     elif args.command == "linux":
         cmd_linux(args)
+    elif args.command == "linux-time":
+        cmd_linux_time(args)
 
 
 if __name__ == "__main__":

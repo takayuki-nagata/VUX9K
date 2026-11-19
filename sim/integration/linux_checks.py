@@ -7,6 +7,7 @@ busybox's shell, and commands typed at the shell with what each must answer (one
 builtin, the others busybox or this tree's programs executed: FLAT, copied into RAM at each
 exec)."""
 
+import calendar
 import re
 from dataclasses import dataclass
 
@@ -55,9 +56,9 @@ BOOT_LINES = (
     "hush - the humble shell",
     # The login shell's profile: the motd (its first line the name and version, OS_RELEASE's;
     # no Memory line: reading /proc/meminfo with hush's read cost ~4.5M cycles at each start of
-    # the shell, and the motd's Try: line names meminfo)
+    # the shell, and the motd's Try: line names meminfo, and help first)
     "VUX9K Linux ",
-    "Try: python, ",
+    "Try: help, python, ",
 )
 # init's check of a card that was not cleanly unmounted (linux_workspace/userland/init/init.c's
 # check_card, which runs the card's fatcheck, linux_workspace/userland/fatcheck/): its first
@@ -70,6 +71,20 @@ CARD_CHECK_REPAIRED = CARD_CHECK_RESULT + "repaired"
 CARD_CHECK_PROBLEMS = CARD_CHECK_RESULT + "problems, run fsck.fat on a PC"
 CARD_CHECK_FAILED = CARD_CHECK_RESULT + "failed"
 CARD_CHECK_NO_FATCHECK = "init: fatcheck not on the card"
+# The clock kept on the card (linux_workspace/userland/common/vuxclock.h; docs/agents/linux.md,
+# "Time"): settime's file, init's line when it set the clock from it at boot (then "+N", the
+# seconds mtime counted since the save, a soft reset between, or CLOCK_AS_SAVED after a power
+# cut or a bitstream load), settime's note when the offset is new
+CLOCK_FILE = "/mnt/sd/VUX9K/LINUX/CLOCK"
+CLOCK_FROM_CARD = "init: clock from the card, "
+CLOCK_ADDED = CLOCK_FROM_CARD + "+"
+CLOCK_AS_SAVED = CLOCK_FROM_CARD + "as last saved"
+SETTIME_OFFSET_NOTE = "settime: time zone offset "
+# The board's clock in UTC by the card's date (bbfiles), and its time read from the output
+DATE_PROBE = "date -u '+T=%Y-%m-%d %H:%M:%S'"
+# How far the board's clock may be from the host's after linux-time (its line takes a few polls
+# of the console to arrive)
+CLOCK_SLACK_S = 3
 FATCHECK_PREFIX = "fatcheck: "
 # fatcheck's first line when the card's volume mounts: "reading N KB of FAT" (every copy's)
 FATCHECK_READING = FATCHECK_PREFIX + "reading "
@@ -96,13 +111,20 @@ BASE_COMMANDS = {
     "read h </etc/hostname; echo host=$h": (f"host={HOSTNAME}",),
     OS_RELEASE: ('NAME="VUX9K Linux"', "ID=vux9k", "VERSION_ID="),
     "ls /": ("bin", "dev", "proc", "sbin"),
+    # /tmp: the initramfs' ramfs (noMMU has no tmpfs), everyone's with the sticky bit, which dev
+    # may write
+    "ls -ld /tmp; [ -w /tmp ] && echo tmp-ok": ("drwxrwxrwt", "tmp-ok"),
     "cat /proc/cpuinfo": ("rv32ima",),
     # The SD card (mmc_spi on spi-vux9k-sd) and its MBR's FAT32 partition, which init mounts
     # (linux_workspace/userland/init/)
     "cat /proc/partitions": ("mmcblk0", "mmcblk0p1"),
     # init's mount options: the card's files the login user's, every one executable (fmask
-    # 0022: the card's scripts, docs/agents/linux.md, "Text tools and vi")
-    "cat /proc/mounts": ("/dev/mmcblk0p1 /mnt/sd vfat ", f",uid={USER_ID},gid={USER_ID},fmask=0022,dmask=0022,"),
+    # 0022: the card's scripts, docs/agents/linux.md, "Text tools and vi"), long names in UTF-8
+    "cat /proc/mounts": (
+        "/dev/mmcblk0p1 /mnt/sd vfat ",
+        f",uid={USER_ID},gid={USER_ID},fmask=0022,dmask=0022,",
+        ",utf8,",
+    ),
     # The card's programs (make linux-dist's VUX9K/LINUX/BIN/) are on the login shell's PATH,
     # after the initramfs': this tree's own program memprobe (linux_workspace/userland/memprobe/:
     # the largest free block allocated, with a copy of itself in RAM), on the card only, by its
@@ -335,6 +357,7 @@ TOOL_COMMANDS = {
     f"diff {TOOLS_A} {TOOLS_B}": ("@@ -1,4 +1,4 @@", "-pear", "+plum"),
     f"cmp {TOOLS_A} {TOOLS_B}": ("differ:", "line 3"),
     "stty -a": ("speed ", " baud;"),
+    "date -u +%Y": (),
     # bbtar: an archive of the two files made and one of them read back out of it
     f"tar -cf {TOOLS_TAR} -C {TOOLS_DIR} A B": (),
     f"tar -xOf {TOOLS_TAR} B": ("plum",),
@@ -367,6 +390,8 @@ SCRIPT_COMMANDS = {
     # pylib by hand (the profile sources it at the boot: MPY_COMMANDS' modules), with nothing to
     # extract again
     "pylib; echo pylib-$?": ("pylib-0",),
+    # The distribution's one page (help, a script: hush's help builtin is off)
+    "help": ("VUX9K Linux: a shell on the board's UART", "vux_tool linux-time", "~/.hush_history"),
 }
 # What the board's scripts/hw_linux.py types, in this order; sim/emu/test_linux.py runs each
 # part with its own tests between. MicroPython's right after the boot's, where the boot's free
@@ -382,7 +407,7 @@ TOOL_BUSYBOXES = {
     "bbsort": ("sort", "uniq", "cut", "tr", "tail"),
     "bbawk": ("awk",),
     "bbcalc": ("expr", "dc"),
-    "bbfiles": ("find", "xargs", "diff", "cmp", "stty"),
+    "bbfiles": ("find", "xargs", "diff", "cmp", "stty", "date"),
     "bbtar": ("tar",),
     "bbedit": ("vi", "less"),
 }
@@ -523,6 +548,15 @@ REBOOT_LINES = (
     "VUX9K Stage 1 (v",
     "VUX9K Stage 2 (v",
 )
+
+
+def parse_date(out: str) -> int | None:
+    """DATE_PROBE's time in out, seconds since 1970 (UTC), or None."""
+    m = re.search(r"\nT=(\d+)-(\d+)-(\d+) (\d+):(\d+):(\d+)", out.replace("\r\n", "\n"))
+    if not m:
+        return None
+    y, mo, d, h, mi, sec = (int(g) for g in m.groups())
+    return calendar.timegm((y, mo, d, h, mi, sec, 0, 0, 0))
 
 
 def without_kernel_lines(text: str) -> str:

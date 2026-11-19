@@ -442,7 +442,7 @@ def test_login_user_is_linux_checks():
     assert define("USER_NAME") == f'"{linux_checks.USER}"'
     assert define("USER_UID") == define("USER_GID") == str(uid)
     assert define("USER_HOME") == 'CARD_DIR "/home/" USER_NAME' and define("CARD_DIR") == '"/mnt/sd"'
-    assert define("CARD_OPTIONS") == f'"uid={uid},gid={uid},fmask=0022,dmask=0022"'
+    assert define("CARD_OPTIONS") == f'"uid={uid},gid={uid},fmask=0022,dmask=0022,utf8"'
     with open(USERS_TXT) as f:
         users = [ln.split() for ln in f if ln.strip() and not ln.startswith("#")]
     assert [u[:6] for u in users] == [
@@ -505,3 +505,31 @@ def test_card_check_is_init_and_fatcheck():
     ):
         branch = re.search(rf'code == FATCHECK_{name}\) \{{\s*say\("([^"]*)"', init)
         assert branch and "init: " + branch.group(1) == line, name
+
+
+VUXCTL_C = os.path.join(REPO_ROOT, "linux_workspace", "userland", "vuxctl", "vuxctl.c")
+VUXCLOCK_H = os.path.join(REPO_ROOT, "linux_workspace", "userland", "common", "vuxclock.h")
+
+
+def test_clock_is_init_vuxctl_and_vux_tool():
+    """The clock's file and lines (init.c's restore_clock, vuxctl's settime, vuxclock.h) are
+    linux_checks' CLOCK_*; vux_tool's patterns for the console (linux-time) match the prompts
+    and kernel lines the tests know."""
+    sys.path.insert(0, REPO_ROOT)
+    import tools.vux_tool as vux_tool
+
+    with open(INIT_C) as f:
+        init = f.read()
+    with open(VUXCTL_C) as f:
+        vuxctl = f.read()
+    with open(VUXCLOCK_H) as f:
+        header = f.read()
+    assert f'#define CLOCK_FILE "{linux_checks.CLOCK_FILE}"' in header
+    assert f'say("{linux_checks.CLOCK_ADDED.removeprefix("init: ")}", num)' in init
+    assert f'say("{linux_checks.CLOCK_AS_SAVED.removeprefix("init: ")}", 0)' in init
+    assert f'"{linux_checks.SETTIME_OFFSET_NOTE}"' in vuxctl
+    assert vux_tool.LINUX_KERNEL_LINE.pattern == linux_checks.KERNEL_LINE.pattern
+    for prompt in (linux_checks.PROMPT, linux_checks.PROMPT_AT_ROOT, linux_checks.ROOT_PROMPT):
+        assert vux_tool.LINUX_PROMPT.search("out\r\n" + prompt), prompt
+        assert not vux_tool.LINUX_PROMPT.search(prompt + "ls"), prompt
+    assert not vux_tool.LINUX_PROMPT.search("s2> ")

@@ -30,7 +30,7 @@ OS
 ln -sf ../usr/lib/os-release "$1/etc/os-release"
 MOTD="VUX9K Linux $VERSION (noMMU RV32IMA, 8 MB)
 The card is /mnt/sd, its programs in /mnt/sd/VUX9K/LINUX/BIN (vi, grep, awk, tar, ...)
-Try: python, ledctl, meminfo, root, reboot"
+Try: help, python, ledctl, meminfo, root, reboot"
 
 # The login shell's (-/bin/sh) profile: the card's programs (make linux-dist's VUX9K/LINUX/BIN/)
 # after the initramfs' own; HOME is init's (the login user's home on the card, where its shell

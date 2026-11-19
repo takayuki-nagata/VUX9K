@@ -1,0 +1,19 @@
+#!/bin/sh
+# Copyright (c) 2026 Takayuki Nagata
+# SPDX-License-Identifier: MIT
+#
+# help: one page on using VUX9K Linux (docs/agents/linux.md). One echo of quoted lines: hush
+# has no help builtin here (HUSH_HELP is off), and an echo is the initramfs' busybox only.
+echo "VUX9K Linux: a shell on the board's UART, as the user dev (no password).
+
+Files    /mnt/sd is the SD card (FAT32); your home is /mnt/sd/home/dev.
+         /tmp and /run are RAM: gone at a reboot. Write to the card, then sync.
+Programs vi less grep sed awk sort uniq cut tr tail find xargs diff cmp tar
+         expr dc stty date (on the card), python (MicroPython), meminfo, ledctl
+Root     root CMD runs CMD as root; root alone opens a root shell (exit returns).
+Time     The board has no clock: it keeps the time on the card.
+         On the PC, vux_tool linux-time sets it (it types settime here).
+History  Up and down recall commands; they are kept in ~/.hush_history.
+Stop     reboot (back to the second stage), halt or poweroff (button S1 starts
+         again). Don't cut the power with the card mounted: the next boot checks it.
+Memory   meminfo shows it; a program needs one free block as large as itself."

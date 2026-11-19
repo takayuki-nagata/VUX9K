@@ -35,6 +35,7 @@ for each command are printed by test_record_measurements. The board's test is sc
 (make test-hw-linux), which test_board_script_on_the_emulator runs here against the CLI.
 """
 
+import datetime
 import json
 import math
 import os
@@ -61,6 +62,8 @@ from vux9k import (  # noqa: E402
     CLK_HZ,
     REPO_ROOT,
     UART_BIT,
+    EmuClock,
+    EmuSerial,
     Meter,
     Soc,
     hit_rates,
@@ -1341,6 +1344,100 @@ def test_home_creation():
     assert f"\n{linux_checks.PROFILE_MARKER}" in linux.boot, linux.boot[-1500:]
     out = command(linux, "pwd")
     assert f"\n{linux_checks.HOME}" in out, out
+
+
+# The host's clock in test_clock: a fixed date (2026-11-19 12:00:00 UTC) plus the emulated time
+CLOCK_BASE = 1_763_553_600
+# The time zone settime is given there (JST: vfat's time_offset=540, TZ=UTC-9)
+CLOCK_OFFSET_MIN = 540
+CLOCK_SLACK_S = linux_checks.CLOCK_SLACK_S
+
+
+class HostClock(EmuClock):
+    """vux_tool's clock for linux-time: CLOCK_BASE plus the emulated time."""
+
+    def time(self) -> float:
+        return CLOCK_BASE + super().time()
+
+
+def board_time(linux: Booted) -> int:
+    """The board's clock (UTC), by the card's date; waits for the block its exec needs."""
+    assert wait_large(linux), f"no free block of order {BUSYBOX_ORDER} for date's exec"
+    out = command(linux, linux_checks.DATE_PROBE)
+    when = linux_checks.parse_date(out)
+    assert when is not None, out
+    return when
+
+
+def host_time(soc: Soc) -> int:
+    return int(HostClock(soc).time())
+
+
+def fat_entry_time(image: bytes, name83: bytes) -> datetime.datetime:
+    """The write time FAT keeps in the 8.3 entry named name83 (11 bytes, as on disk): local
+    time, in steps of 2 seconds."""
+    at = image.find(name83)
+    assert at >= 0 and at % 32 == 0, name83
+    t = int.from_bytes(image[at + 22 : at + 24], "little")
+    d = int.from_bytes(image[at + 24 : at + 26], "little")
+    return datetime.datetime(1980 + (d >> 9), (d >> 5) & 15, d & 31, t >> 11, (t >> 5) & 63, (t & 31) * 2)
+
+
+def test_clock(monkeypatch):
+    """The clock kept on the card (docs/agents/linux.md, "Time"; three boots, load_linux). A
+    card without VUX9K/LINUX/CLOCK: no line of it, the clock at 1970. vux_tool linux-time at
+    the prompt (the host's clock HostClock, JST): settime sets the clock and writes the file,
+    and says the offset applies from the next boot. A reboot (init saves the clock) and the
+    second stage's linux: init sets the clock from the file plus mtime's count since the save
+    (CLOCK_ADDED), mounts the card with time_offset, and the shell has TZ; a file written then
+    has the local time in its FAT entry. Last a power cut (a new SoC, mtime from 0) with that
+    card: the clock as last saved (CLOCK_AS_SAVED), not before it."""
+    image, dtb = linux_files()
+    linux = boot_direct(image, dtb, how="clock: none")
+    assert linux_checks.CLOCK_FROM_CARD not in linux.boot, linux.boot[-1500:]
+    assert board_time(linux) < 86400 * 365
+    soc = linux.soc
+    monkeypatch.setattr(vux_tool, "time", HostClock(soc))
+    out = vux_tool.linux_time(EmuSerial(soc, timeout=0.05), offset_min=CLOCK_OFFSET_MIN)
+    assert out.startswith(linux_checks.SETTIME_OFFSET_NOTE + str(CLOCK_OFFSET_MIN)), out
+    assert abs(board_time(linux) - host_time(soc)) <= CLOCK_SLACK_S
+    saved = command(linux, f"cat {linux_checks.CLOCK_FILE}").replace("\r\n", "\n")
+    m = re.search(rf"\n(\d+) {CLOCK_OFFSET_MIN} (\d+)\n", saved)
+    assert m and abs(int(m.group(1)) - host_time(soc)) <= CLOCK_SLACK_S + 5, saved
+    assert "\nTZ=\n" in command(linux, "echo TZ=$TZ").replace("\r\n", "\n")
+
+    # A reboot: the soft reset keeps mtime counting through the stages and the load
+    start = len(soc.uart_received())
+    send_paced(soc, f"{linux_checks.REBOOT_COMMAND}\n".encode())
+    wait_for(soc, s1_env.S2_PROMPT, timeout_cycles=BOOT_CYCLES, start=start)
+    linux = Booted(soc, linux_at_s2(soc, image, dtb, "clock: after reboot"), "clock: after reboot")
+    added = re.search(re.escape(linux_checks.CLOCK_ADDED) + r"(\d+)", linux.boot)
+    assert added and int(added.group(1)) > 0, linux.boot[-1500:]
+    assert abs(board_time(linux) - host_time(soc)) <= CLOCK_SLACK_S
+    assert "\nTZ=UTC-9\n" in command(linux, "echo TZ=$TZ").replace("\r\n", "\n")
+    assert f",time_offset={CLOCK_OFFSET_MIN}," in command(linux, "cat /proc/mounts")
+    command(linux, "echo t >/mnt/sd/VUX9K/TSTAMP.TXT; sync")
+    written = host_time(soc)
+    local = fat_entry_time(soc.sd_image(), b"TSTAMP  TXT")
+    utc = local.replace(tzinfo=datetime.timezone(datetime.timedelta(minutes=CLOCK_OFFSET_MIN)))
+    assert abs(utc.timestamp() - written) <= CLOCK_SLACK_S + 2, (local, written)
+    umount_card(linux)
+    kept = host_time(soc)
+
+    # A power cut: a new SoC, its mtime from 0, below the one saved
+    linux = boot_direct(image, dtb, sd=soc.sd_image(), how="clock: power cut")
+    assert linux_checks.CLOCK_AS_SAVED in linux.boot, linux.boot[-1500:]
+    assert board_time(linux) >= kept - CLOCK_SLACK_S
+
+
+def test_history(linux):
+    """The shell's history (busybox's FEATURE_EDITING_HISTORY): the up arrow brings the last
+    command back, and it is kept in the home on the card (~/.hush_history)."""
+    command(linux, "echo hist-one")
+    out = command(linux, "\x1b[A")
+    assert out.replace("\r\n", "\n").count("\nhist-one") == 1, out
+    out = command(linux, f"cat {linux_checks.HOME}/.hush_history")
+    assert "echo hist-one" in out, out
 
 
 def with_dirty_bit(image: bytes) -> bytes:

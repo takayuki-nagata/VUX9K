@@ -269,6 +269,11 @@ python3 tools/vux_tool.py mkfat sd.img --file VUX9K/STAGE2.BIN=build/firmware/st
 #    to back loses bytes
 python3 tools/vux_tool.py monitor
 
+# 6a. At Linux's shell prompt: set its clock to the host's (it types `settime EPOCH OFFSET`;
+#     the card keeps the clock across boots, and the time zone's offset, the host's unless
+#     --offset MINUTES, applies from the next boot)
+python3 tools/vux_tool.py linux-time
+
 # 7. Trigger a hardware FPGA reset (openFPGALoader --reset: the FPGA reloads the bitstream
 #    from flash, so one loaded into SRAM with `make prog-sram` is gone)
 python3 tools/vux_tool.py reset
@@ -378,7 +383,7 @@ use in quarters, and with the button S2 the memory in use and then the 1-minute 
 (`echo timer > /sys/class/leds/led0/trigger`, `none`) or a value (`echo 1 > .../brightness`).
 The text tools are small busyboxes in `\VUX9K\LINUX\BIN\` on the card, run by their applets'
 names: `vi` and `less`, `grep`/`egrep`, `sed`, `sort`/`uniq`/`cut`/`tr`/`tail`, `awk`, `expr`/`dc`,
-`find`/`xargs`/`diff`/`cmp`/`stty`. A tool's first run reads it from the card (seconds), later
+`find`/`xargs`/`diff`/`cmp`/`stty`/`date`. A tool's first run reads it from the card (seconds), later
 ones come from the page cache. Beside them are sample shell scripts, among them `meminfo` (the
 free memory and its largest blocks) and `ledctl` (the LEDs' triggers, `ledctl led0 timer`, and
 sysmon's mode, `ledctl cpu|mem|load|off`), and `python`, which runs MicroPython (`MPY`),
@@ -389,7 +394,17 @@ the extra shells take that memory). The login shell has `HOME=/mnt/sd/home/dev`,
 and `TERM=vt100`; vi writes LF lines. Type at the shell with `vux_tool.py monitor` (above): its
 pacing keeps a paste from overrunning the UART's RX FIFO and leaves vi's arrow keys whole;
 without it (`--paste-gap-ms 0`, or a terminal program sending at full speed) a paste of more
-than a few lines loses bytes.
+than a few lines loses bytes. The shell keeps a history (up and down arrows, the last 32 lines,
+saved in `~/.hush_history`), and `help` prints a page on all this. `/tmp` and `/run` are RAM.
+The SoC has no real-time clock: Linux's clock starts at 1970 until `vux_tool.py linux-time`
+sets it from the host (`settime EPOCH [OFFSET-MINUTES]` at the shell does the same). The card
+keeps it in `\VUX9K\LINUX\CLOCK`: Linux saves the clock there at `reboot`, `halt` and
+`poweroff` and sets it from there at boot, adding the time since the save across a `reboot`
+(the SoC's timer keeps counting through the soft reset); after a power cut or a bitstream load
+it starts at the time last saved. The offset east of UTC that `settime` keeps is the shell's
+`TZ` and the card's FAT time stamps' zone (vfat's `time_offset`), so a PC shows the files'
+times right. The card is mounted with `utf8`: long names a PC wrote in other scripts read as
+UTF-8.
 
 ---
 

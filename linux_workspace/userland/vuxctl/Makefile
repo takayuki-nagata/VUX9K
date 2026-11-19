@@ -3,8 +3,11 @@
 
 # Built by buildroot's package vux9k-vuxctl (linux_workspace/buildroot/package/), which passes
 # its toolchain's CC, CFLAGS and LDFLAGS (FLAT: elf2flt's flags are in them)
-vuxctl: vuxctl.c
-	$(CC) $(CFLAGS) -Wall -Wextra -o $@ $< $(LDFLAGS)
+# The clock's shared code (vuxclock.h): the package passes its place in the source tree
+COMMON_DIR ?= ../common
+
+vuxctl: vuxctl.c $(COMMON_DIR)/vuxclock.h
+	$(CC) $(CFLAGS) -Wall -Wextra -I$(COMMON_DIR) -o $@ $< $(LDFLAGS)
 
 clean:
 	rm -f vuxctl vuxctl.gdb

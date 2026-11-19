@@ -9,7 +9,9 @@
 //     console on fds 0-2, proc on /proc, sysfs on /sys;
 //   - the SD card's FAT32 partition on /mnt/sd, once mmc has found the card (in the
 //     background, possibly after init has started: up to CARD_WAIT_MS), its files the login
-//     user's; before that, a card that was not cleanly unmounted (vfat's dirty bit) checked
+//     user's; the clock set from the card's CLOCK_FILE (../common/vuxclock.h: the SoC has no
+//     RTC), and the card mounted again with its time zone's offset (vfat's time_offset, which
+//     a remount doesn't change), which the shell gets as TZ; before that, a card that was not cleanly unmounted (vfat's dirty bit) checked
 //     by the card's FATCHECK_ON_CARD, run from a copy in /run; the user's home on it
 //     (USER_HOME) created when it is missing, with SKEL's files;
 //   - what the login user needs of root's: the console's tty, the LEDs' brightness and trigger
@@ -29,7 +31,8 @@
 //   - SIGTERM (reboot), SIGUSR1 (halt) and SIGUSR2 (poweroff), which reboot, halt and poweroff
 //     (linux_workspace/userland/vuxctl/, as busybox's applets did) send to process 1: every
 //     process sent SIGTERM, then SIGKILL (a shell in /mnt/sd or a program from the card keeps
-//     it busy) and their ends waited for, sync, the card unmounted (or remounted read-only if
+//     it busy) and their ends waited for, the clock kept in the card's CLOCK_FILE where there
+//     is one (settime made it), sync, the card unmounted (or remounted read-only if
 //     that fails), the console drained, then the reboot system call.
 // Messages go to the console as "init: ..." lines. No stdio: see memprobe.
 
@@ -49,6 +52,8 @@
 #include <termios.h>
 #include <time.h>
 #include <unistd.h>
+
+#include "vuxclock.h"
 
 #define CARD_DEV "/dev/mmcblk0p1"
 #define CARD_DIR "/mnt/sd"
@@ -70,12 +75,14 @@
 // sim/integration/linux_checks.py's USER, USER_ID, HOME and PROMPT follow them;
 // docs/agents/linux.md, "Users and root"). vfat keeps no
 // owners: the mount's uid and gid make every file on the card the user's, fmask and dmask 0022
-// every file executable (the card's scripts) and writable by the user only
+// every file executable (the card's scripts) and writable by the user only; utf8: long names as
+// UTF-8 (a PC's Japanese names; vfat's utf8 needs no NLS table: iocharset=utf8 is the one
+// vfat's documentation advises against)
 #define USER_NAME "dev"
 #define USER_UID 1000
 #define USER_GID 1000
 #define USER_HOME CARD_DIR "/home/" USER_NAME
-#define CARD_OPTIONS "uid=1000,gid=1000,fmask=0022,dmask=0022"
+#define CARD_OPTIONS "uid=1000,gid=1000,fmask=0022,dmask=0022,utf8"
 // The files a new home gets (board/post-build.sh): the regular files directly in it
 #define SKEL "/etc/skel"
 #define SHELL "/bin/sh"
@@ -92,6 +99,10 @@
 // How long init waits for the processes it killed to end before it goes on (one stuck in the
 // card's I/O would otherwise keep it from the umount)
 #define KILL_WAIT_MS 2000
+
+// The shell's TZ, from the card's CLOCK_FILE ("TZ=UTC-5:30" for 330 minutes east of UTC: POSIX
+// names the offset west); empty without one
+static char tz_env[16];
 
 static volatile sig_atomic_t stop_signal;
 static volatile sig_atomic_t alarm_rang;
@@ -291,6 +302,80 @@ static int mount_card(void) {
     return 1;
 }
 
+// "TZ=UTC-H[:MM]" for offset_min east of UTC into tz_env
+static void set_tz(int32_t offset_min) {
+    char *e = tz_env;
+    memcpy(e, "TZ=UTC", 6);
+    e += 6;
+    *e++ = offset_min > 0 ? '-' : '+';
+    int32_t m = offset_min < 0 ? -offset_min : offset_min;
+    e = vux_put_int(e, m / 60);
+    if (m % 60) {
+        *e++ = ':';
+        *e++ = (char)('0' + m % 60 / 10);
+        *e++ = (char)('0' + m % 10);
+        *e = 0;
+    }
+}
+
+// The clock from the mounted card's CLOCK_FILE, when it has one: its EPOCH, plus the ticks of
+// mtime since its MTIME when there was only a soft reset between (mtime counted on), and the
+// card mounted again with the file's offset. A card without the file (no settime yet) leaves
+// the clock at 1970 and the mount as it is
+static void restore_clock(void) {
+    struct vux_clock c;
+    if (vux_clock_read(&c) < 0) {
+        if (errno != ENOENT) {
+            say("clock not set, " CLOCK_FILE " unreadable", 0);
+        }
+        return;
+    }
+    uint64_t now = vux_mtime();
+    uint32_t hz = vux_timebase();
+    char num[24];
+    int64_t added = -1;
+    if (hz && now >= c.mtime) {
+        added = (int64_t)((now - c.mtime) / hz);
+    }
+    if (vux_set_time(c.epoch + (added > 0 ? added : 0)) < 0) {
+        say("clock not set: ", strerror(errno));
+        return;
+    }
+    if (added >= 0) {
+        vux_put_int(num, added);
+        say("clock from the card, +", num);
+    } else {
+        say("clock from the card, as last saved", 0);
+    }
+    set_tz(c.offset_min);
+    if (c.offset_min) {
+        char options[sizeof CARD_OPTIONS + 24] = CARD_OPTIONS ",time_offset=";
+        vux_put_int(options + sizeof CARD_OPTIONS + 12, c.offset_min);
+        if (umount2(CARD_DIR, 0) < 0) {
+            say(CARD_DIR " not unmounted for the time zone: ", strerror(errno));
+        } else if (mount(CARD_DEV, CARD_DIR, "vfat", 0, options) < 0) {
+            say(CARD_DEV " not mounted with the time zone: ", strerror(errno));
+            if (mount(CARD_DEV, CARD_DIR, "vfat", 0, CARD_OPTIONS) < 0) {
+                say(CARD_DEV " not mounted: ", strerror(errno));
+            }
+        }
+    }
+}
+
+// The clock kept in the card's CLOCK_FILE, with the offset it has, where there is one: a card
+// that never had settime gets none (a time from 1970 is no use to the next boot)
+static void save_clock(void) {
+    struct vux_clock c;
+    if (vux_clock_read(&c) < 0) {
+        return;
+    }
+    c.epoch = vux_get_time();
+    c.mtime = vux_mtime();
+    if (vux_clock_write(&c, 0) < 0) {
+        say("clock not kept: ", strerror(errno));
+    }
+}
+
 // The login user's home on the card, when it has none: CARD_DIR/home and USER_HOME made, and
 // SKEL's regular files copied into it. A card from a PC or the stages has no home; an existing
 // one is left as it is. Only on the mounted card: the initramfs' empty USER_HOME, which
@@ -412,16 +497,19 @@ static int home_on_card(void) {
 
 static pid_t start_shell(void) {
     int in_home = home_on_card();
+    // TZ last, when the card's clock gave one (set before vfork: the child shares this frame)
+    static char *envp[] = {"HOME=" USER_HOME,
+                           "PATH=/sbin:/usr/sbin:/bin:/usr/bin",
+                           "SHELL=" SHELL,
+                           "USER=" USER_NAME,
+                           "LOGNAME=" USER_NAME,
+                           "TERM=linux",
+                           0,
+                           0};
+    envp[6] = tz_env[0] ? tz_env : 0;
     pid_t pid = vfork();
     if (pid == 0) {
         static char *const argv[] = {"-sh", 0};
-        static char *const envp[] = {"HOME=" USER_HOME,
-                                     "PATH=/sbin:/usr/sbin:/bin:/usr/bin",
-                                     "SHELL=" SHELL,
-                                     "USER=" USER_NAME,
-                                     "LOGNAME=" USER_NAME,
-                                     "TERM=linux",
-                                     0};
         // init ignores these; the shell and its programs must not (SIG_IGN survives execve,
         // as does the signal mask)
         signal(SIGINT, SIG_DFL);
@@ -558,6 +646,7 @@ static void stop(void) {
         }
         sleep_ms(50);
     }
+    save_clock();
     say("syncing, unmounting " CARD_DIR, 0);
     sync();
     if (umount2(CARD_DIR, 0) < 0 && errno != EINVAL) {
@@ -603,6 +692,7 @@ int main(void) {
         say("/sys not mounted: ", strerror(errno));
     }
     if (mount_card()) {
+        restore_clock();
         make_home();
     }
     user_files();

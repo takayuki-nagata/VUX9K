@@ -22,6 +22,11 @@
 //                                          with ARGs as root, as init starts it: its own
 //                                          session, stdin /dev/null, its output on the console
 //                                          (sysmon's reclaim writes drop_caches)
+//   settime EPOCH [OFFSET] (/usr/bin/settime) the clock set to EPOCH (seconds since 1970, UTC)
+//                                          and kept on the card with the time zone's OFFSET
+//                                          east of UTC in minutes (0 by default), which init
+//                                          applies from the next boot (../common/vuxclock.h;
+//                                          vux_tool linux-time types it)
 // Anything else prints the usage, status 2. No stdio: see memprobe. Nor libc's opendir/readdir
 // (with malloc behind them), execvp, setgroups or strerror: vuxctl is in the initramfs (RAM for
 // good) and copied whole at each exec. /proc is read with getdents64 and the PATH walked here.
@@ -40,6 +45,8 @@
 #include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
+
+#include "vuxclock.h"
 
 #define SHELL "/bin/sh"
 #define SYSMON "/usr/sbin/sysmon"
@@ -60,6 +67,7 @@ static const char USAGE[] =
     "usage: vuxctl drop 1|2|3\n"
     "       vuxctl sysmon [off | SYSMON-ARGS...]\n"
     "       vuxctl reboot|halt|poweroff\n"
+    "       settime EPOCH [OFFSET-MINUTES]\n"
     "       root [COMMAND [ARGS...]]\n";
 
 static void put(int fd, const char *a, const char *b, const char *c) {
@@ -233,6 +241,43 @@ static int drop(char **argv) {
         return fail(DROP_CACHES);
     }
     close(fd);
+    return 0;
+}
+
+// The clock set, then kept on the card (CLOCK_FILE) with the offset; without the card only set.
+// A new offset is init's from the next boot: vfat takes it at the mount, the shell its TZ at
+// its start
+static int settime(char **argv) {
+    struct vux_clock c, old;
+    int64_t offset = 0;
+    const char *p = argv[0];
+    if (!p || vux_parse_int(&p, &c.epoch) || *p || c.epoch < 0) {
+        return usage();
+    }
+    if (argv[1]) {
+        p = argv[1];
+        if (argv[2] || vux_parse_int(&p, &offset) || *p || offset < OFFSET_MIN_LOWEST ||
+            offset > OFFSET_MIN_HIGHEST) {
+            return usage();
+        }
+    }
+    c.offset_min = (int32_t)offset;
+    c.mtime = vux_mtime();
+    int had = vux_clock_read(&old) == 0;
+    if (vux_set_time(c.epoch) < 0) {
+        return fail("cannot set the clock");
+    }
+    if (vux_clock_write(&c, 1) < 0) {
+        if (errno == ENOENT) {  // no card: VUX9K/LINUX isn't there
+            put(2, "settime: clock set, not kept (no " CLOCK_FILE ")\n", 0, 0);
+            return 0;
+        }
+        return fail(CLOCK_FILE);
+    }
+    if (!had || old.offset_min != c.offset_min) {
+        put(1, "settime: time zone offset ", argv[1] ? argv[1] : "0",
+            " minutes from the next boot\n");
+    }
     return 0;
 }
 
@@ -423,6 +468,9 @@ int main(int argc, char **argv) {
     }
     if (!strcmp(name, "root")) {
         return root(args);
+    }
+    if (!strcmp(name, "settime")) {
+        return settime(args);
     }
     return usage();
 }

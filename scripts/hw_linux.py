@@ -140,25 +140,10 @@ def read_until(ser, token: str, timeout: float, text: str = "") -> str:
 
 def send_line(ser, line: str) -> str:
     """A command line at the shell's prompt in SEND_CHUNK-byte chunks, each sent once the
-    console has echoed the line up to it: Linux's liteuart driver polls the 32-byte RX FIFO on
-    the timer tick (HZ 100), so a long line sent back to back could overrun it, and the host's
-    clock doesn't say when its bytes reach the UART (the emulator's CLI hands what came while
-    the host had it descheduled to the UART at once). The LF's echo isn't waited for, and a
-    kernel line in the echo is skipped (read_until). Returns
-    what the console sent meanwhile, for the caller's reads; raises TimeoutError without the
-    echo."""
-    data = line + "\n"
-    text = ""
-    for i in range(0, len(data), SEND_CHUNK):
-        ser.write(data[i : i + SEND_CHUNK].encode())
-        ser.flush()
-        if i + SEND_CHUNK < len(data):
-            echo = data[: i + SEND_CHUNK]
-            try:
-                text = read_until(ser, echo, ECHO_TIMEOUT, text)
-            except TimeoutError as e:
-                raise TimeoutError(f"no echo of {echo!r} within {ECHO_TIMEOUT} s; got {text[-600:]!r}") from e
-    return text
+    console has echoed the line up to it (vux_tool.linux_send_line, which linux-time types
+    with). Returns what the console sent meanwhile, for the caller's reads; raises
+    TimeoutError without the echo."""
+    return vux_tool.linux_send_line(ser, line, SEND_CHUNK, ECHO_TIMEOUT)
 
 
 def type_line(ser, line: str) -> None:
@@ -467,7 +452,35 @@ def cleanup(ser) -> list[str]:
     return failures
 
 
-def reboot(ser, image: bytes, times: dict[str, float]) -> list[str]:
+def check_clock(ser, when: str, emulator: bool) -> list[str]:
+    """The board's clock (linux_checks.DATE_PROBE) against the host's: a [CLOCK] line with the
+    difference, a failure beyond CLOCK_SLACK_S on the board (the emulator's CLI keeps its own
+    time, --speed 0 faster than the host's: printed only)."""
+    out = run_command(ser, linux_checks.DATE_PROBE)
+    board = linux_checks.parse_date(out or "")
+    if board is None:
+        return [f"{when}: no date in {out!r}"]
+    diff = board - time.time()
+    print(f"[CLOCK] {when}: the board's clock {diff:+.1f} s from the host's")
+    if not emulator and abs(diff) > linux_checks.CLOCK_SLACK_S:
+        return [f"{when}: the board's clock is {diff:+.1f} s from the host's"]
+    return []
+
+
+def set_clock(ser, times: dict[str, float], emulator: bool) -> list[str]:
+    """vux_tool linux-time at the shell's prompt (settime with the host's clock and offset; the
+    card's VUX9K/LINUX/CLOCK keeps it), then the clock read back. Returns the failures."""
+    t = time.monotonic()
+    try:
+        note = vux_tool.linux_time(ser)
+    except vux_tool.LinuxShellError as e:
+        return [f"linux-time: {e}"]
+    times["linux-time"] = time.monotonic() - t
+    print(f"[CLOCK] linux-time: {note or 'clock set'}")
+    return check_clock(ser, "after linux-time", emulator)
+
+
+def reboot(ser, image: bytes, times: dict[str, float], emulator: bool = False) -> list[str]:
     """reboot at the shell (linux_checks.REBOOT_COMMAND): init's and the kernel's lines and the
     stages' banners up to the second stage's prompt (linux_checks.REBOOT_LINES), then its
     `linux`, the kernel's boot lines (its own version line too) and a command. Returns the
@@ -499,6 +512,11 @@ def reboot(ser, image: bytes, times: dict[str, float]) -> list[str]:
     reply = run_command(ser, "echo hello-vux9k")
     if reply is None or "hello-vux9k" not in reply:
         failures.append(f"after reboot: echo hello-vux9k answered {reply!r}")
+    # The clock set before the reboot: init saved it, and set it again from the card with
+    # mtime's count since (a soft reset keeps the CLINT counting)
+    if linux_checks.CLOCK_ADDED not in console:
+        failures.append(f"the boot after reboot: no {linux_checks.CLOCK_ADDED!r}")
+    failures += check_clock(ser, "after reboot", emulator)
     return failures
 
 
@@ -694,10 +712,11 @@ def main(argv=None):
             # The CLI's time is not the host's (--speed 0 runs faster): VI_SPLIT_S there is a
             # longer gap than vi's escape wait
             print("[INFO] the emulator: vi's split steps sent in one write")
+        failures += set_clock(ser, times, emulator)
         failures += vi(ser, times, split=not emulator)
         failures += cleanup(ser)
         failures += pastes(ser, pasted)
-        rebooted = reboot(ser, image, times)
+        rebooted = reboot(ser, image, times, emulator)
         failures += rebooted
         if rebooted:
             print("[INFO] the cut: skipped, the reboot failed")
