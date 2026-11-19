@@ -369,7 +369,8 @@ CLINT's mtime at EPOCH; `linux_checks.CLOCK_FILE`).
   file again, after the processes are gone and before the umount (`save_clock`), only where
   it exists. Nothing writes it periodically: a power cut loses the time since the last save
   (each write is a card write, and a window for a cut).
-- `date` is bbfiles' (the card): no applet that reads the clock is in the initramfs' busybox.
+- `date` is bbsort's (the card; ~20 KB of strftime, mktime and the TZ rules took bbfiles past
+  order 5): no applet that reads the clock is in the initramfs' busybox.
   `test_linux.py`'s `test_clock` boots a card without the file, runs linux-time (a host clock
   in emulated time), reboots (the clock + N, `TZ`, `time_offset`, a file's FAT time in local
   time) and boots the card on a new SoC (as last saved); `hw_linux.py` runs linux-time after
@@ -717,10 +718,10 @@ each use** (package `vux9k-bbtools`, `linux_workspace/userland/bbtools/`), in
 | `bbedit` | vi, less |
 | `bbgrep` | grep, egrep |
 | `bbsed` | sed |
-| `bbsort` | sort, uniq, cut, tr, tail |
+| `bbsort` | sort, uniq, cut, tr, tail, date |
 | `bbawk` | awk |
 | `bbcalc` | expr, dc |
-| `bbfiles` | find, xargs, diff, cmp, stty, date |
+| `bbfiles` | find, xargs, diff, cmp, stty |
 | `bbtar` | tar (no compression; "MicroPython") |
 
 - **Each is built from `common.config` and its own fragment over allnoconfig**

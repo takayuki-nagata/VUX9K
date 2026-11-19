@@ -383,7 +383,7 @@ use in quarters, and with the button S2 the memory in use and then the 1-minute 
 (`echo timer > /sys/class/leds/led0/trigger`, `none`) or a value (`echo 1 > .../brightness`).
 The text tools are small busyboxes in `\VUX9K\LINUX\BIN\` on the card, run by their applets'
 names: `vi` and `less`, `grep`/`egrep`, `sed`, `sort`/`uniq`/`cut`/`tr`/`tail`, `awk`, `expr`/`dc`,
-`find`/`xargs`/`diff`/`cmp`/`stty`/`date`. A tool's first run reads it from the card (seconds), later
+`find`/`xargs`/`diff`/`cmp`/`stty`, `date`. A tool's first run reads it from the card (seconds), later
 ones come from the page cache. Beside them are sample shell scripts, among them `meminfo` (the
 free memory and its largest blocks) and `ledctl` (the LEDs' triggers, `ledctl led0 timer`, and
 sysmon's mode, `ledctl cpu|mem|load|off`), and `python`, which runs MicroPython (`MPY`),

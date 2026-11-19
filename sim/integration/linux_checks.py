@@ -404,10 +404,10 @@ COMMANDS = BASE_COMMANDS | MPY_COMMANDS | LED_COMMANDS | TOOL_COMMANDS | PIPE_CO
 TOOL_BUSYBOXES = {
     "bbgrep": ("grep", "egrep"),
     "bbsed": ("sed",),
-    "bbsort": ("sort", "uniq", "cut", "tr", "tail"),
+    "bbsort": ("sort", "uniq", "cut", "tr", "tail", "date"),
     "bbawk": ("awk",),
     "bbcalc": ("expr", "dc"),
-    "bbfiles": ("find", "xargs", "diff", "cmp", "stty", "date"),
+    "bbfiles": ("find", "xargs", "diff", "cmp", "stty"),
     "bbtar": ("tar",),
     "bbedit": ("vi", "less"),
 }
