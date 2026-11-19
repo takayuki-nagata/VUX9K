@@ -14,7 +14,7 @@
 # can't see what the exec will find: exec frees this shell's own block (order 6; binfmt_flat's
 # setup_new_exec puts the old mm) before MPY's is allocated, and it may join its free buddy
 # into one of ORDER. PYTHON_DEBUG=1 prints the look's buddyinfo and the choice on stderr.
-# Builtins only: this hush has no $( ), no functions, no arithmetic
+# Builtins only: this hush has no arithmetic, and a $( ) would be a second busybox (order 6)
 ORDER=7
 MPY=/mnt/sd/VUX9K/LINUX/BIN/MPY
 # Node 0, zone Normal n0 n1 ...: a count above 0 from the ORDER-th on, in any zone

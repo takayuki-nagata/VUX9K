@@ -11,8 +11,8 @@
 # The modes through vuxctl, executed in this shell's place (vuxctl sysmon: every sysmon stopped
 # and its end waited for, which frees the button's line, then one as root, as init's is: its
 # reclaim writes drop_caches).
-# Otherwise with the shell's builtins only: this hush has no $( ), no sleep, no arithmetic, and
-# each exec of busybox (ps, sleep) would be a second copy of it in RAM beside this script's
+# Otherwise with the shell's builtins only: this hush has no sleep and no arithmetic, and each
+# exec of busybox ($( ), ps, sleep) would be a second copy of it in RAM beside this script's
 LEDS=/sys/class/leds
 
 case $1 in

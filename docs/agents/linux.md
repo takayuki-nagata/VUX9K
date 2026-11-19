@@ -838,12 +838,15 @@ each use** (package `vux9k-bbtools`, `linux_workspace/userland/bbtools/`), in
   which is hush's builtin, and a builtin comes before the PATH: busybox's final `.config` has
   `HUSH_HELP=y` although `board/busybox.config` says it is not set, because buildroot's fixup
   for noMMU, `BUSYBOX_SET_MMU` in `package/busybox/busybox.mk`, enables a list of hush's
-  options over the fragment). `#!/bin/sh`: the kernel's `BINFMT_SCRIPT`
+  options over the fragment: also `HUSH_TICK`, `HUSH_FUNCTIONS`, `HUSH_LOCAL` and
+  `HUSH_BASH_COMPAT`; read the final `.config` in `build/buildroot/build/busybox-*/`, not the
+  fragment). `#!/bin/sh`: the kernel's `BINFMT_SCRIPT`
   executes the initramfs' busybox (order 6) for them. meminfo `exec`s awk, which frees the
   shell's block before bbawk's (binfmt_flat's `begin_new_exec` comes before its allocation): a
-  shell and awk at once would need two order-6 blocks. This hush has no functions, no `$( )`,
-  no `$(( ))` and no sleep, so ledctl is builtins and `${var#pattern}`; a `ps` or `sleep` would
-  be a second busybox beside the script's. vfat keeps no modes or owners: init mounts the card
+  shell and awk at once would need two order-6 blocks. This hush has functions and `$( )` but
+  no `$(( ))` (`FEATURE_SH_MATH`, which the fixup leaves off) and no sleep, so ledctl is
+  builtins and `${var#pattern}`: a `$( )`, `ps` or `sleep` would be a second busybox beside the
+  script's ("Text tools and vi"). vfat keeps no modes or owners: init mounts the card
   with `uid=1000,gid=1000,fmask=0022,dmask=0022,utf8`, so every file is dev's and 0755, executable
   (`cat /proc/mounts` shows them; "Users and root"). The names are 8.3 without an extension (the `.mk` stops at
   another); `make_linux_dist.py` refuses a script with CR LF lines (its `#!` line would name

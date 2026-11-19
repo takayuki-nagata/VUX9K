@@ -74,8 +74,8 @@ mkdir -p "$1/etc/skel"
 cat > "$1/etc/skel/.profile" <<'SH'
 # ~/.profile: the login shell reads it after /etc/profile, at each of its starts (init starts
 # the shell again when it exits: `exit` reads it again, as does a reboot). It is on the card,
-# as is all of your home: edit it with vi. This busybox shell (hush) has no functions, no $( )
-# and no arithmetic. For example:
+# as is all of your home: edit it with vi. This busybox shell (hush) has functions but no
+# arithmetic, and each $( ) runs a second copy of busybox. For example:
 #   export PATH="$PATH:$HOME/bin"
 #   echo "Welcome back, $USER"
 #   ledctl load
