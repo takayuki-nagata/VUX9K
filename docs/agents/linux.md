@@ -372,7 +372,11 @@ CLINT's mtime at EPOCH; `linux_checks.CLOCK_FILE`).
   sync-points.md's CLINT row), its rate from the device tree's `timebase-frequency` in sysfs.
   With a non-zero offset init unmounts the card and mounts it again with `time_offset=OFFSET`
   (a remount doesn't change it: `fat_reconfigure` handles only read-only; should that mount
-  and the plain one both fail, init goes on as without the card: no home), and the login
+  and the plain one both fail, init goes on as without the card: no home). **init holds the
+  partition open across the two**: the umount is otherwise the partition's last close, which
+  drops its page cache (`blkdev_flush_mapping` in `block/bdev.c`), and the directory and FAT
+  sectors read so far came from the card again: +7 s from `[LINUX]` to the prompt on the board
+  (36.9 s against 29.9 s with offset 0, 2026-11-20). The login
   shell gets `TZ=UTC-H[:MM]` (POSIX names the offset west). A card without the file (no
   settime yet) keeps 1970 and the plain mount. At a reboot, halt or poweroff init writes the
   file again, after the processes are gone and before the umount (`save_clock`), only where

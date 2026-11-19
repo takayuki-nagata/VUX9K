@@ -358,19 +358,24 @@ static int restore_clock(void) {
     }
     char options[sizeof CARD_OPTIONS + 24] = CARD_OPTIONS ",time_offset=";
     vux_put_int(options + sizeof CARD_OPTIONS + 12, c.offset_min);
+    // The partition held open across the two: the umount is otherwise its last close, which
+    // drops its page cache (block/bdev.c, blkdev_flush_mapping), and every directory and FAT
+    // sector read so far comes from the card again (+7 s to the prompt on the board)
+    int hold = open(CARD_DEV, O_RDONLY);
+    int mounted = 1;
     if (umount2(CARD_DIR, 0) < 0) {
         say(CARD_DIR " not unmounted for the time zone: ", strerror(errno));
-        return 1;
+    } else if (mount(CARD_DEV, CARD_DIR, "vfat", 0, options) < 0) {
+        say(CARD_DEV " not mounted with the time zone: ", strerror(errno));
+        if (mount(CARD_DEV, CARD_DIR, "vfat", 0, CARD_OPTIONS) < 0) {
+            say(CARD_DEV " not mounted: ", strerror(errno));
+            mounted = 0;
+        }
     }
-    if (mount(CARD_DEV, CARD_DIR, "vfat", 0, options) == 0) {
-        return 1;
+    if (hold >= 0) {
+        close(hold);
     }
-    say(CARD_DEV " not mounted with the time zone: ", strerror(errno));
-    if (mount(CARD_DEV, CARD_DIR, "vfat", 0, CARD_OPTIONS) == 0) {
-        return 1;
-    }
-    say(CARD_DEV " not mounted: ", strerror(errno));
-    return 0;
+    return mounted;
 }
 
 // The clock kept in the card's CLOCK_FILE, with the offset it has, where there is a readable
