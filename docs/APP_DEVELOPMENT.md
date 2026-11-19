@@ -86,7 +86,9 @@ upstream `Image` and its device tree unchanged (by default `\VUX9K\LINUX\Image` 
 a release attaches it as `vux9k-<tag>-kernel.tar.gz`: copy its `VUX9K/LINUX/` to the card (or
 `put` its files there: the two, and its programs in `VUX9K/LINUX/BIN/`). The kernel mounts the
 card's partition on `/mnt/sd` (read and write; sync or umount before power goes) and runs
-programs from `/mnt/sd/VUX9K/LINUX/BIN/`, which is on the shell's `PATH`. On the board the second stage reads the 3.7 MB Image in ~15 s and
+programs from `/mnt/sd/VUX9K/LINUX/BIN/`, which is on the shell's `PATH`. The SoC has no
+real-time clock: `vux_tool.py linux-time`, at the shell's prompt, sets Linux's clock and time
+zone from the host's, and the card keeps them across boots (README, "The second stage's prompt"). On the board the second stage reads the 3.7 MB Image in ~15 s and
 the kernel reaches busybox's shell ~13 s later.
 The board's six LEDs are the kernel's LED class: `/sys/class/leds/led0` (the kernel's
 `heartbeat` trigger, faster under load), `led1`-`led4`, the bar of `sysmon`, a system monitor

@@ -23,6 +23,10 @@
 #include <unistd.h>
 
 #define CLOCK_FILE "/mnt/sd/VUX9K/LINUX/CLOCK"
+// Each write goes here first, then is renamed over CLOCK_FILE: a cut in the middle leaves the
+// old file whole (and this one, which the next write truncates)
+#define CLOCK_NEW "/mnt/sd/VUX9K/LINUX/CLOCK.NEW"
+#define CLOCK_DIR "/mnt/sd/VUX9K/LINUX"
 // mtime's frequency: the device tree's (linux_workspace/dts/vux9k.dts), a big-endian cell
 #define TIMEBASE_FILE "/sys/firmware/devicetree/base/cpus/timebase-frequency"
 // The CLINT's mtime (fw_common::map::MTIME_LO/MTIME_HI; docs/agents/sync-points.md, the CLINT's
@@ -69,14 +73,16 @@ static inline uint64_t vux_mtime(void) {
 }
 
 // CLOCK_REALTIME by the 64-bit system calls themselves (uClibc's time_t is 32 bits here)
-static inline int vux_set_time(int64_t sec) {
-    struct vux_timespec64 t = {sec, 0};
+static inline int vux_set_time(int64_t sec, int64_t nsec) {
+    struct vux_timespec64 t = {sec, nsec};
     return (int)syscall(SYS_clock_settime64, 0 /* CLOCK_REALTIME */, &t);
 }
 
-static inline int64_t vux_get_time(void) {
+// The seconds, and their fraction in *nsec
+static inline int64_t vux_get_time(int64_t *nsec) {
     struct vux_timespec64 t = {0, 0};
     syscall(SYS_clock_gettime64, 0 /* CLOCK_REALTIME */, &t);
+    *nsec = t.nsec;
     return t.sec;
 }
 
@@ -154,9 +160,12 @@ static inline int vux_clock_read(struct vux_clock *c) {
     return 0;
 }
 
-// CLOCK_FILE written (created when create is set, otherwise only where it exists) and synced;
-// 0, or -1 with errno
+// CLOCK_FILE written (created when create is set, otherwise only where it exists, errno ENOENT
+// if not) through CLOCK_NEW, renamed over it, both synced; 0, or -1 with errno
 static inline int vux_clock_write(const struct vux_clock *c, int create) {
+    if (!create && access(CLOCK_FILE, F_OK) < 0) {
+        return -1;
+    }
     char line[64];
     char *e = vux_put_int(line, c->epoch);
     *e++ = ' ';
@@ -164,7 +173,7 @@ static inline int vux_clock_write(const struct vux_clock *c, int create) {
     *e++ = ' ';
     e = vux_put_int(e, (int64_t)(c->mtime & 0x7fffffffffffffffull));
     *e++ = '\n';
-    int fd = open(CLOCK_FILE, O_WRONLY | O_TRUNC | (create ? O_CREAT : 0), 0644);
+    int fd = open(CLOCK_NEW, O_WRONLY | O_TRUNC | O_CREAT, 0644);
     if (fd < 0) {
         return -1;
     }
@@ -176,7 +185,18 @@ static inline int vux_clock_write(const struct vux_clock *c, int create) {
     } else {
         errno = err;
     }
-    return ret;
+    // renameat2 by its system call: rename is stdio.h's (no stdio here), and riscv32 has only
+    // renameat2
+    if (ret < 0 || syscall(SYS_renameat2, AT_FDCWD, CLOCK_NEW, AT_FDCWD, CLOCK_FILE, 0) < 0) {
+        return -1;
+    }
+    // The rename to the card now, not at the next writeback (a cut would undo it)
+    fd = open(CLOCK_DIR, O_RDONLY | O_DIRECTORY);
+    if (fd >= 0) {
+        fsync(fd);
+        close(fd);
+    }
+    return 0;
 }
 
 // mtime's ticks a second from the device tree, or 0

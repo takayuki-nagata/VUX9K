@@ -349,21 +349,27 @@ CLINT's mtime at EPOCH; `linux_checks.CLOCK_FILE`).
   writes the file (`fsync`), and says `settime: time zone offset N minutes from the next boot`
   when the offset is new (`linux_checks.SETTIME_OFFSET_NOTE`). Without the card it only sets the
   clock. `vux_tool.py linux-time` types it at the shell's prompt with the host's clock and
-  offset (`vux_tool.linux_time`: Ctrl+U and an empty line first, and nothing typed unless a
-  prompt answers, `LINUX_PROMPT`; the line in 8-byte chunks, each after the echo of the ones
+  offset (`vux_tool.linux_time`: Ctrl+U and an empty line first, and nothing more typed unless a
+  prompt answers, `LINUX_PROMPT`: in vi's insert mode those two bytes are a new line; the line in 8-byte chunks, each after the echo of the ones
   before: `linux_send_line`, which `hw_linux.send_line` is).
+- **A write goes to `CLOCK.NEW` first**, synced, then renamed over `CLOCK` (`renameat2`, the
+  directory synced): a cut leaves the old file whole. A file that can't be read anyway (`init:
+  clock not set, ... unreadable: run settime`) stays so until settime writes it: init's save
+  writes only over a readable one.
 - **riscv32 has only the 64-bit time system calls** (no `settimeofday`; uClibc's `time_t` is 32
   bits here): vuxclock.h calls `clock_settime64`/`clock_gettime64` itself.
 - **init** sets the clock from the file after the card's mount (`restore_clock`): EPOCH, plus
   the seconds mtime counted since MTIME when mtime is at or past it (only a soft reset came
   between: `reboot` keeps the CLINT counting through the stages and `linux`'s load; `init: clock
-  from the card, +N`, `linux_checks.CLOCK_ADDED`), else EPOCH alone (a power cut or a bitstream
+  from the card, +N`, `linux_checks.CLOCK_ADDED`), to the tick (init's save back-dates MTIME to the start of EPOCH's second,
+  so reboots don't lose a fraction each), else EPOCH alone (a power cut or a bitstream
   load restarted mtime: `init: clock from the card, as last saved`, `CLOCK_AS_SAVED`; a cut
   before the save loses the time since the last one). mtime is read at its physical address,
   `0x2000_BFF8` (the CPU has no PMP: U-mode reaches the CLINT; a copy of `fw_common::map`'s, in
   sync-points.md's CLINT row), its rate from the device tree's `timebase-frequency` in sysfs.
   With a non-zero offset init unmounts the card and mounts it again with `time_offset=OFFSET`
-  (a remount doesn't change it: `fat_reconfigure` handles only read-only), and the login
+  (a remount doesn't change it: `fat_reconfigure` handles only read-only; should that mount
+  and the plain one both fail, init goes on as without the card: no home), and the login
   shell gets `TZ=UTC-H[:MM]` (POSIX names the offset west). A card without the file (no
   settime yet) keeps 1970 and the plain mount. At a reboot, halt or poweroff init writes the
   file again, after the processes are gone and before the umount (`save_clock`), only where

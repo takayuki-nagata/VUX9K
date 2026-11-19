@@ -823,7 +823,8 @@ def linux_prompt(ser, timeout=3.0):
     """Make sure the console is at the shell's prompt: what the line holds dropped (Ctrl+U),
     then an empty line, which the shell answers with a new prompt. Returns the text read;
     raises LinuxShellError when no prompt came (a program holds the console: vi, python, the
-    second stage), so that nothing is typed into it."""
+    second stage), so that nothing more than those two bytes is typed into it (in vi's insert
+    mode they are a new line in the file)."""
     drain_serial(ser, timeout=0.05)
     ser.write(LINUX_KILL_LINE + b"\n")
     ser.flush()
@@ -857,7 +858,8 @@ def linux_time(ser, offset_min=None, timeout=10.0):
     except TimeoutError as e:
         raise LinuxShellError(str(e)) from None
     out = linux_without_kernel_lines(text)
-    out = out[out.find(line) + len(line) :]
+    at = out.find(line)
+    out = out[at + len(line) :] if at >= 0 else out
     out = LINUX_PROMPT.sub("", out).strip()
     if "usage:" in out or "vuxctl:" in out or "not found" in out:
         raise LinuxShellError(f"settime failed: {out}")

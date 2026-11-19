@@ -264,7 +264,7 @@ static int settime(char **argv) {
     c.offset_min = (int32_t)offset;
     c.mtime = vux_mtime();
     int had = vux_clock_read(&old) == 0;
-    if (vux_set_time(c.epoch) < 0) {
+    if (vux_set_time(c.epoch, 0) < 0) {
         return fail("cannot set the clock");
     }
     if (vux_clock_write(&c, 1) < 0) {

@@ -357,7 +357,8 @@ TOOL_COMMANDS = {
     f"diff {TOOLS_A} {TOOLS_B}": ("@@ -1,4 +1,4 @@", "-pear", "+plum"),
     f"cmp {TOOLS_A} {TOOLS_B}": ("differ:", "line 3"),
     "stty -a": ("speed ", " baud;"),
-    "date -u +%Y": (),
+    # bbsort's date: its line, which only the output starts with T= (DATE_PROBE)
+    DATE_PROBE: ("\nT=",),
     # bbtar: an archive of the two files made and one of them read back out of it
     f"tar -cf {TOOLS_TAR} -C {TOOLS_DIR} A B": (),
     f"tar -xOf {TOOLS_TAR} B": ("plum",),

@@ -319,27 +319,32 @@ static void set_tz(int32_t offset_min) {
 }
 
 // The clock from the mounted card's CLOCK_FILE, when it has one: its EPOCH, plus the ticks of
-// mtime since its MTIME when there was only a soft reset between (mtime counted on), and the
-// card mounted again with the file's offset. A card without the file (no settime yet) leaves
-// the clock at 1970 and the mount as it is
-static void restore_clock(void) {
+// mtime since its MTIME when there was only a soft reset between (mtime counted on), to the
+// tick (save_clock keeps MTIME at EPOCH's whole second), and the card mounted again with the
+// file's offset. A card without the file (no settime yet) leaves the clock at 1970 and the
+// mount as it is; an unreadable one (a cut while settime wrote it: CLOCK_NEW's rename leaves
+// the old file, so not expected) too, until settime writes it again. Whether the card is still
+// mounted (a mount with the offset and the plain one both failing leave it unmounted)
+static int restore_clock(void) {
     struct vux_clock c;
     if (vux_clock_read(&c) < 0) {
         if (errno != ENOENT) {
-            say("clock not set, " CLOCK_FILE " unreadable", 0);
+            say("clock not set, " CLOCK_FILE " unreadable: run settime", 0);
         }
-        return;
+        return 1;
     }
     uint64_t now = vux_mtime();
     uint32_t hz = vux_timebase();
     char num[24];
-    int64_t added = -1;
+    int64_t added = -1, nsec = 0;
     if (hz && now >= c.mtime) {
-        added = (int64_t)((now - c.mtime) / hz);
+        uint64_t ticks = now - c.mtime;
+        added = (int64_t)(ticks / hz);
+        nsec = (int64_t)(ticks % hz * 1000000000ull / hz);
     }
-    if (vux_set_time(c.epoch + (added > 0 ? added : 0)) < 0) {
+    if (vux_set_time(c.epoch + (added > 0 ? added : 0), nsec) < 0) {
         say("clock not set: ", strerror(errno));
-        return;
+        return 1;
     }
     if (added >= 0) {
         vux_put_int(num, added);
@@ -348,29 +353,37 @@ static void restore_clock(void) {
         say("clock from the card, as last saved", 0);
     }
     set_tz(c.offset_min);
-    if (c.offset_min) {
-        char options[sizeof CARD_OPTIONS + 24] = CARD_OPTIONS ",time_offset=";
-        vux_put_int(options + sizeof CARD_OPTIONS + 12, c.offset_min);
-        if (umount2(CARD_DIR, 0) < 0) {
-            say(CARD_DIR " not unmounted for the time zone: ", strerror(errno));
-        } else if (mount(CARD_DEV, CARD_DIR, "vfat", 0, options) < 0) {
-            say(CARD_DEV " not mounted with the time zone: ", strerror(errno));
-            if (mount(CARD_DEV, CARD_DIR, "vfat", 0, CARD_OPTIONS) < 0) {
-                say(CARD_DEV " not mounted: ", strerror(errno));
-            }
-        }
+    if (!c.offset_min) {
+        return 1;
     }
+    char options[sizeof CARD_OPTIONS + 24] = CARD_OPTIONS ",time_offset=";
+    vux_put_int(options + sizeof CARD_OPTIONS + 12, c.offset_min);
+    if (umount2(CARD_DIR, 0) < 0) {
+        say(CARD_DIR " not unmounted for the time zone: ", strerror(errno));
+        return 1;
+    }
+    if (mount(CARD_DEV, CARD_DIR, "vfat", 0, options) == 0) {
+        return 1;
+    }
+    say(CARD_DEV " not mounted with the time zone: ", strerror(errno));
+    if (mount(CARD_DEV, CARD_DIR, "vfat", 0, CARD_OPTIONS) == 0) {
+        return 1;
+    }
+    say(CARD_DEV " not mounted: ", strerror(errno));
+    return 0;
 }
 
-// The clock kept in the card's CLOCK_FILE, with the offset it has, where there is one: a card
-// that never had settime gets none (a time from 1970 is no use to the next boot)
+// The clock kept in the card's CLOCK_FILE, with the offset it has, where there is a readable
+// one: a card that never had settime gets none (a time from 1970 is no use to the next boot).
+// MTIME is back-dated to the start of EPOCH's second, so that restore_clock loses no fraction
 static void save_clock(void) {
     struct vux_clock c;
     if (vux_clock_read(&c) < 0) {
         return;
     }
-    c.epoch = vux_get_time();
-    c.mtime = vux_mtime();
+    int64_t nsec;
+    c.epoch = vux_get_time(&nsec);
+    c.mtime = vux_mtime() - (uint64_t)nsec * vux_timebase() / 1000000000ull;
     if (vux_clock_write(&c, 0) < 0) {
         say("clock not kept: ", strerror(errno));
     }
@@ -497,7 +510,7 @@ static int home_on_card(void) {
 
 static pid_t start_shell(void) {
     int in_home = home_on_card();
-    // TZ last, when the card's clock gave one (set before vfork: the child shares this frame)
+    // TZ last, when the card's clock gave one (set here: the vfork'd child only execs)
     static char *envp[] = {"HOME=" USER_HOME,
                            "PATH=/sbin:/usr/sbin:/bin:/usr/bin",
                            "SHELL=" SHELL,
@@ -691,8 +704,7 @@ int main(void) {
     if (mount("sysfs", "/sys", "sysfs", 0, 0) < 0) {
         say("/sys not mounted: ", strerror(errno));
     }
-    if (mount_card()) {
-        restore_clock();
+    if (mount_card() && restore_clock()) {
         make_home();
     }
     user_files();
