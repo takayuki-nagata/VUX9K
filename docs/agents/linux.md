@@ -835,9 +835,10 @@ each use** (package `vux9k-bbtools`, `linux_workspace/userland/bbtools/`), in
   are `MPY_COMMANDS`, not `SCRIPT_COMMANDS`) and `ledctl` (each LED's trigger, `ledctl LED TRIGGER`, `ledctl
   cpu|mem|load` stops the running sysmon, waits for it to exit, which frees the button's line,
   and starts one in that mode; `ledctl off`), `vuxhelp` (the distribution's page, one echo; not `help`,
-  which is hush's builtin: busybox's final `.config` has `HUSH_HELP=y` although
-  `board/busybox.config` says it is not set, not yet explained, and a builtin comes before the
-  PATH). `#!/bin/sh`: the kernel's `BINFMT_SCRIPT`
+  which is hush's builtin, and a builtin comes before the PATH: busybox's final `.config` has
+  `HUSH_HELP=y` although `board/busybox.config` says it is not set, because buildroot's fixup
+  for noMMU, `BUSYBOX_SET_MMU` in `package/busybox/busybox.mk`, enables a list of hush's
+  options over the fragment). `#!/bin/sh`: the kernel's `BINFMT_SCRIPT`
   executes the initramfs' busybox (order 6) for them. meminfo `exec`s awk, which frees the
   shell's block before bbawk's (binfmt_flat's `begin_new_exec` comes before its allocation): a
   shell and awk at once would need two order-6 blocks. This hush has no functions, no `$( )`,

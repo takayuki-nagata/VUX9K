@@ -3,7 +3,8 @@
 # SPDX-License-Identifier: MIT
 #
 # vuxhelp: one page on using VUX9K Linux (docs/agents/linux.md). Not "help": that is hush's
-# builtin (its list of builtins), which a script on the PATH can't override. One echo of quoted
+# builtin (its list of builtins; buildroot's noMMU fixup enables HUSH_HELP over
+# board/busybox.config), which a script on the PATH can't override. One echo of quoted
 # lines: the initramfs' busybox only.
 echo "VUX9K Linux: a shell on the board's UART, as the user dev (no password).
 
