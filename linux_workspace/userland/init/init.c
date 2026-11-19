@@ -322,8 +322,8 @@ static void set_tz(int32_t offset_min) {
 // mtime since its MTIME when there was only a soft reset between (mtime counted on), to the
 // tick (save_clock keeps MTIME at EPOCH's whole second), and the card mounted again with the
 // file's offset. A card without the file (no settime yet) leaves the clock at 1970 and the
-// mount as it is; an unreadable one (a cut while settime wrote it: CLOCK_NEW's rename leaves
-// the old file, so not expected) too, until settime writes it again. Whether the card is still
+// mount as it is; an unreadable one (a cut while settime first made it; later writes go over
+// it in place) too, until settime writes it again. Whether the card is still
 // mounted (a mount with the offset and the plain one both failing leave it unmounted)
 static int restore_clock(void) {
     struct vux_clock c;
@@ -381,9 +381,11 @@ static void save_clock(void) {
     if (vux_clock_read(&c) < 0) {
         return;
     }
+    // The timebase first: its read (sysfs) between the two would back-date MTIME too little
+    uint64_t hz = vux_timebase();
     int64_t nsec;
     c.epoch = vux_get_time(&nsec);
-    c.mtime = vux_mtime() - (uint64_t)nsec * vux_timebase() / 1000000000ull;
+    c.mtime = vux_mtime() - (uint64_t)nsec * hz / 1000000000ull;
     if (vux_clock_write(&c, 0) < 0) {
         say("clock not kept: ", strerror(errno));
     }

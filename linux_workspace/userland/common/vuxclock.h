@@ -23,10 +23,12 @@
 #include <unistd.h>
 
 #define CLOCK_FILE "/mnt/sd/VUX9K/LINUX/CLOCK"
-// Each write goes here first, then is renamed over CLOCK_FILE: a cut in the middle leaves the
-// old file whole (and this one, which the next write truncates)
-#define CLOCK_NEW "/mnt/sd/VUX9K/LINUX/CLOCK.NEW"
-#define CLOCK_DIR "/mnt/sd/VUX9K/LINUX"
+// Every write is this long (the line padded with spaces before its newline) and goes over the
+// file in place: after the first, no cluster is allocated or freed and the size stays, so a
+// cut leaves the old sector or the new one. Not a new file renamed over it: vfat's rename
+// writes the old entry's slot and removes the new one's in two writes, and a cut between them
+// leaves two files on one cluster (fs/fat/namei_vfat.c, vfat_rename)
+#define CLOCK_LEN 48
 // mtime's frequency: the device tree's (linux_workspace/dts/vux9k.dts), a big-endian cell
 #define TIMEBASE_FILE "/sys/firmware/devicetree/base/cpus/timebase-frequency"
 // The CLINT's mtime (fw_common::map::MTIME_LO/MTIME_HI; docs/agents/sync-points.md, the CLINT's
@@ -148,8 +150,11 @@ static inline int vux_clock_read(struct vux_clock *c) {
     buf[n] = 0;
     const char *p = buf;
     int64_t epoch, offset, mtime;
-    if (vux_parse_int(&p, &epoch) || vux_parse_int(&p, &offset) || vux_parse_int(&p, &mtime) ||
-        *p || epoch < 0 || mtime < 0 || offset < OFFSET_MIN_LOWEST ||
+    int bad = vux_parse_int(&p, &epoch) || vux_parse_int(&p, &offset) || vux_parse_int(&p, &mtime);
+    while (*p == ' ' || *p == '\n') {
+        p++;
+    }
+    if (bad || *p || epoch < 0 || mtime < 0 || offset < OFFSET_MIN_LOWEST ||
         offset > OFFSET_MIN_HIGHEST) {
         errno = EINVAL;
         return -1;
@@ -160,43 +165,30 @@ static inline int vux_clock_read(struct vux_clock *c) {
     return 0;
 }
 
-// CLOCK_FILE written (created when create is set, otherwise only where it exists, errno ENOENT
-// if not) through CLOCK_NEW, renamed over it, both synced; 0, or -1 with errno
+// CLOCK_FILE written in place, CLOCK_LEN bytes (created when create is set, otherwise only
+// where it exists, errno ENOENT if not), and synced; 0, or -1 with errno
 static inline int vux_clock_write(const struct vux_clock *c, int create) {
-    if (!create && access(CLOCK_FILE, F_OK) < 0) {
-        return -1;
-    }
-    char line[64];
+    char line[CLOCK_LEN];
     char *e = vux_put_int(line, c->epoch);
     *e++ = ' ';
     e = vux_put_int(e, c->offset_min);
     *e++ = ' ';
     e = vux_put_int(e, (int64_t)(c->mtime & 0x7fffffffffffffffull));
-    *e++ = '\n';
-    int fd = open(CLOCK_NEW, O_WRONLY | O_TRUNC | O_CREAT, 0644);
+    while (e < line + CLOCK_LEN - 1) {
+        *e++ = ' ';
+    }
+    *e = '\n';
+    int fd = open(CLOCK_FILE, O_WRONLY | (create ? O_CREAT : 0), 0644);
     if (fd < 0) {
         return -1;
     }
-    size_t len = (size_t)(e - line);
-    int ret = write(fd, line, len) == (ssize_t)len && fsync(fd) == 0 ? 0 : -1;
+    int ret = write(fd, line, CLOCK_LEN) == CLOCK_LEN && fsync(fd) == 0 ? 0 : -1;
     int err = errno;
     if (close(fd) < 0) {
-        ret = -1;
-    } else {
-        errno = err;
-    }
-    // renameat2 by its system call: rename is stdio.h's (no stdio here), and riscv32 has only
-    // renameat2
-    if (ret < 0 || syscall(SYS_renameat2, AT_FDCWD, CLOCK_NEW, AT_FDCWD, CLOCK_FILE, 0) < 0) {
         return -1;
     }
-    // The rename to the card now, not at the next writeback (a cut would undo it)
-    fd = open(CLOCK_DIR, O_RDONLY | O_DIRECTORY);
-    if (fd >= 0) {
-        fsync(fd);
-        close(fd);
-    }
-    return 0;
+    errno = err;
+    return ret;
 }
 
 // mtime's ticks a second from the device tree, or 0

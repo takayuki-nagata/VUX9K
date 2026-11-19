@@ -525,6 +525,7 @@ def test_clock_is_init_vuxctl_and_vux_tool():
     with open(VUXCLOCK_H) as f:
         header = f.read()
     assert f'#define CLOCK_FILE "{linux_checks.CLOCK_FILE}"' in header
+    assert f"#define CLOCK_LEN {linux_checks.CLOCK_LEN}\n" in header
     assert f'say("{linux_checks.CLOCK_ADDED.removeprefix("init: ")}", num)' in init
     assert f'say("{linux_checks.CLOCK_AS_SAVED.removeprefix("init: ")}", 0)' in init
     assert f'"{linux_checks.SETTIME_OFFSET_NOTE}"' in vuxctl

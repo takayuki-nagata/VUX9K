@@ -1413,8 +1413,9 @@ def test_clock(monkeypatch):
     assert out.startswith(linux_checks.SETTIME_OFFSET_NOTE + str(CLOCK_OFFSET_MIN)), out
     assert abs(board_time(linux) - host_time(soc)) <= CLOCK_SLACK_S
     saved = command(linux, f"cat {linux_checks.CLOCK_FILE}").replace("\r\n", "\n")
-    m = re.search(rf"\n(\d+) {CLOCK_OFFSET_MIN} (\d+)\n", saved)
-    assert m and abs(int(m.group(1)) - host_time(soc)) <= CLOCK_SLACK_S + 5, saved
+    m = re.search(rf"\n(\d+) {CLOCK_OFFSET_MIN} (\d+) *\n", saved)
+    assert m and len(m.group(0)) == 1 + linux_checks.CLOCK_LEN, saved
+    assert abs(int(m.group(1)) - host_time(soc)) <= CLOCK_SLACK_S + 5, saved
     assert "\nTZ=\n" in command(linux, "echo TZ=$TZ").replace("\r\n", "\n")
 
     # A reboot: the soft reset keeps mtime counting through the stages and the load; init

@@ -76,6 +76,8 @@ CARD_CHECK_NO_FATCHECK = "init: fatcheck not on the card"
 # seconds mtime counted since the save, a soft reset between, or CLOCK_AS_SAVED after a power
 # cut or a bitstream load), settime's note when the offset is new
 CLOCK_FILE = "/mnt/sd/VUX9K/LINUX/CLOCK"
+# Its every write's length, the line padded with spaces (vuxclock.h: written in place)
+CLOCK_LEN = 48
 CLOCK_FROM_CARD = "init: clock from the card, "
 CLOCK_ADDED = CLOCK_FROM_CARD + "+"
 CLOCK_AS_SAVED = CLOCK_FROM_CARD + "as last saved"

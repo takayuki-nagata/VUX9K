@@ -352,8 +352,11 @@ CLINT's mtime at EPOCH; `linux_checks.CLOCK_FILE`).
   offset (`vux_tool.linux_time`: Ctrl+U and an empty line first, and nothing more typed unless a
   prompt answers, `LINUX_PROMPT`: in vi's insert mode those two bytes are a new line; the line in 8-byte chunks, each after the echo of the ones
   before: `linux_send_line`, which `hw_linux.send_line` is).
-- **A write goes to `CLOCK.NEW` first**, synced, then renamed over `CLOCK` (`renameat2`, the
-  directory synced): a cut leaves the old file whole. A file that can't be read anyway (`init:
+- **A write goes over the file in place**, always `CLOCK_LEN` bytes (the line padded with
+  spaces) and synced: after the first, no cluster changes and the size stays, so a cut leaves
+  the old sector or the new one. Not a new file renamed over it: vfat's rename writes the old
+  entry's slot and removes the new one's in two writes, and a cut between them leaves two files
+  on one cluster, which fatcheck reports and can't repair. A file that can't be read anyway (`init:
   clock not set, ... unreadable: run settime`) stays so until settime writes it: init's save
   writes only over a readable one.
 - **riscv32 has only the 64-bit time system calls** (no `settimeofday`; uClibc's `time_t` is 32
