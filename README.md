@@ -395,7 +395,7 @@ and `TERM=vt100`; vi writes LF lines. Type at the shell with `vux_tool.py monito
 pacing keeps a paste from overrunning the UART's RX FIFO and leaves vi's arrow keys whole;
 without it (`--paste-gap-ms 0`, or a terminal program sending at full speed) a paste of more
 than a few lines loses bytes. The shell keeps a history (up and down arrows, the last 32 lines,
-saved in `~/.hush_history`), and `help` prints a page on all this. `/tmp` and `/run` are RAM.
+saved in `~/.hush_history`), and `vuxhelp` prints a page on all this (`help` lists the shell's builtins). `/tmp` and `/run` are RAM.
 The SoC has no real-time clock: Linux's clock starts at 1970 until `vux_tool.py linux-time`
 sets it from the host (`settime EPOCH [OFFSET-MINUTES]` at the shell does the same). The card
 keeps it in `\VUX9K\LINUX\CLOCK`: Linux saves the clock there at `reboot`, `halt` and

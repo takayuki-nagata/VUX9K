@@ -56,9 +56,9 @@ BOOT_LINES = (
     "hush - the humble shell",
     # The login shell's profile: the motd (its first line the name and version, OS_RELEASE's;
     # no Memory line: reading /proc/meminfo with hush's read cost ~4.5M cycles at each start of
-    # the shell, and the motd's Try: line names meminfo, and help first)
+    # the shell, and the motd's Try: line names meminfo, and vuxhelp first)
     "VUX9K Linux ",
-    "Try: help, python, ",
+    "Try: vuxhelp, python, ",
 )
 # init's check of a card that was not cleanly unmounted (linux_workspace/userland/init/init.c's
 # check_card, which runs the card's fatcheck, linux_workspace/userland/fatcheck/): its first
@@ -390,8 +390,8 @@ SCRIPT_COMMANDS = {
     # pylib by hand (the profile sources it at the boot: MPY_COMMANDS' modules), with nothing to
     # extract again
     "pylib; echo pylib-$?": ("pylib-0",),
-    # The distribution's one page (help, a script: hush's help builtin is off)
-    "help": ("VUX9K Linux: a shell on the board's UART", "vux_tool linux-time", "~/.hush_history"),
+    # The distribution's one page (vuxhelp, a script: "help" is hush's builtin)
+    "vuxhelp": ("VUX9K Linux: a shell on the board's UART", "vux_tool linux-time", "~/.hush_history"),
 }
 # What the board's scripts/hw_linux.py types, in this order; sim/emu/test_linux.py runs each
 # part with its own tests between. MicroPython's right after the boot's, where the boot's free

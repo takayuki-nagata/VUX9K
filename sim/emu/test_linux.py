@@ -1052,6 +1052,17 @@ def fat32_dirty(image: bytes) -> bool:
     return bool(image[lba * 512 + 0x41] & 1)
 
 
+def test_history(linux):
+    """The shell's history (busybox's FEATURE_EDITING_HISTORY): the up arrow brings the last
+    command back, and it is kept in the home on the card (~/.hush_history). Before test_paste,
+    whose paste sent back to back overruns the RX FIFO on purpose (send_paced would see it)."""
+    command(linux, "echo hist-one")
+    out = command(linux, "\x1b[A")
+    assert out.replace("\r\n", "\n").count("\nhist-one") == 1, out
+    out = command(linux, f"cat {linux_checks.HOME}/.hush_history")
+    assert "echo hist-one" in out, out
+
+
 def test_reboot(linux):
     """reboot at the shell: init stops every process, syncs and unmounts the card (vfat's
     dirty bit, set while it was mounted, clear again), and the kernel's syscon-reboot
@@ -1391,7 +1402,7 @@ def test_clock(monkeypatch):
     second stage's linux: init sets the clock from the file plus mtime's count since the save
     (CLOCK_ADDED), mounts the card with time_offset, and the shell has TZ; a file written then
     has the local time in its FAT entry. Last a power cut (a new SoC, mtime from 0) with that
-    card: the clock as last saved (CLOCK_AS_SAVED), not before it."""
+    card: the clock as init saved it at the reboot (CLOCK_AS_SAVED)."""
     image, dtb = linux_files()
     linux = boot_direct(image, dtb, how="clock: none")
     assert linux_checks.CLOCK_FROM_CARD not in linux.boot, linux.boot[-1500:]
@@ -1406,7 +1417,9 @@ def test_clock(monkeypatch):
     assert m and abs(int(m.group(1)) - host_time(soc)) <= CLOCK_SLACK_S + 5, saved
     assert "\nTZ=\n" in command(linux, "echo TZ=$TZ").replace("\r\n", "\n")
 
-    # A reboot: the soft reset keeps mtime counting through the stages and the load
+    # A reboot: the soft reset keeps mtime counting through the stages and the load; init
+    # saves the clock on its way (after this)
+    saved_at = host_time(soc)
     start = len(soc.uart_received())
     send_paced(soc, f"{linux_checks.REBOOT_COMMAND}\n".encode())
     wait_for(soc, s1_env.S2_PROMPT, timeout_cycles=BOOT_CYCLES, start=start)
@@ -1422,22 +1435,16 @@ def test_clock(monkeypatch):
     utc = local.replace(tzinfo=datetime.timezone(datetime.timedelta(minutes=CLOCK_OFFSET_MIN)))
     assert abs(utc.timestamp() - written) <= CLOCK_SLACK_S + 2, (local, written)
     umount_card(linux)
-    kept = host_time(soc)
+    cut_at = host_time(soc)
 
-    # A power cut: a new SoC, its mtime from 0, below the one saved
+    # A power cut: a new SoC, its mtime from 0, below the one saved. The clock comes back as
+    # init saved it at the reboot (after saved_at, before the cut), and runs on from init's
+    # restore, less than this SoC's time ago: the time from the save to the cut is lost
     linux = boot_direct(image, dtb, sd=soc.sd_image(), how="clock: power cut")
     assert linux_checks.CLOCK_AS_SAVED in linux.boot, linux.boot[-1500:]
-    assert board_time(linux) >= kept - CLOCK_SLACK_S
-
-
-def test_history(linux):
-    """The shell's history (busybox's FEATURE_EDITING_HISTORY): the up arrow brings the last
-    command back, and it is kept in the home on the card (~/.hush_history)."""
-    command(linux, "echo hist-one")
-    out = command(linux, "\x1b[A")
-    assert out.replace("\r\n", "\n").count("\nhist-one") == 1, out
-    out = command(linux, f"cat {linux_checks.HOME}/.hush_history")
-    assert "echo hist-one" in out, out
+    now = board_time(linux)
+    since_start = linux.soc.cycle // CLK_HZ + 1
+    assert saved_at - CLOCK_SLACK_S <= now <= cut_at + since_start, (saved_at, now, cut_at, since_start)
 
 
 def with_dirty_bit(image: bytes) -> bytes:

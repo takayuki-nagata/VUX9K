@@ -2,8 +2,9 @@
 # Copyright (c) 2026 Takayuki Nagata
 # SPDX-License-Identifier: MIT
 #
-# help: one page on using VUX9K Linux (docs/agents/linux.md). One echo of quoted lines: hush
-# has no help builtin here (HUSH_HELP is off), and an echo is the initramfs' busybox only.
+# vuxhelp: one page on using VUX9K Linux (docs/agents/linux.md). Not "help": that is hush's
+# builtin (its list of builtins), which a script on the PATH can't override. One echo of quoted
+# lines: the initramfs' busybox only.
 echo "VUX9K Linux: a shell on the board's UART, as the user dev (no password).
 
 Files    /mnt/sd is the SD card (FAT32); your home is /mnt/sd/home/dev.
