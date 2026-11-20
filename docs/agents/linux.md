@@ -390,6 +390,48 @@ CLINT's mtime at EPOCH; `linux_checks.CLOCK_FILE`).
   the boot and reads the clock again after its reboot (`[CLOCK]` lines; on the emulator's CLI
   only printed, its time isn't the host's).
 
+## vuxlink
+
+A file between Linux and the host over the console the shell is on, on demand: the host types
+the command at the prompt, as rz is used (`linux_workspace/userland/vuxlink/`, package
+`vux9k-vuxlink`, on the card's `VUX9K/LINUX/BIN/`). `vux_tool.py linux-put LOCAL [REMOTE]` types
+`vuxlink recv REMOTE` and sends the file with transfer v2 (`fw_common::upload::upload_v2`, as the
+second stage's `put`); `linux-get REMOTE [LOCAL]` types `vuxlink send REMOTE`, whose way back is
+`fw_common::download` (feature `link`, which neither stage builds; firmware.md, "Firmware rules
+(the stages, `fw_common`, `fw_drivers`)"). The monitor runs them, and `linux-time`, from its
+prefix key: Ctrl+] then `p`, `g` or `t` (`q` quits, Ctrl+] twice sends one to the board;
+`vux_tool.MonitorKeys`).
+- **The console is raw while vuxlink runs** (main.c's `cfmakeraw`: no echo, no line editing, no
+  signals from keys, LF out as it is), and the shell's again when it ends; every wait has
+  transfer v2's 5 s (`BYTE_TIMEOUT_MS`), so a host that goes away leaves the shell after that.
+  Ctrl+C can't stop it: keys are bytes of the transfer then.
+- **The way in is slow on purpose**: liteuart takes the 32-byte RX FIFO on the timer tick
+  (`CONFIG_HZ` 100), so `linux_put` sends each block's bytes `LINUX_PUT_CHUNK` (16) at a time,
+  `LINUX_PUT_GAP_MS` (12) apart, ~1.3 KB/s (two chunks fit between two polls when one is late
+  by a tick; "Text tools and vi" has the monitor's paste, which the same reasoning paces at 20
+  ms). Transfer v2 has one CRC at the end and no retry: a byte the FIFO drops fails the whole
+  file after the device's 5 s wait. The Image and MicroPython stay the second stage's `put`
+  (~9 KB/s).
+- **The way back has a CRC per block and asks again**: the console is also the kernel's, and a
+  kernel line (sysmon's `drop_caches` printk) can land inside what vuxlink writes. Each block
+  is one `write` (`OUT_BYTES`, `vuxlink::Console`), `[BLK:i]`, its bytes and their CRC-32; the
+  host answers `A` or, for a block that came broken, waits for the console to go quiet
+  (`LINUX_GET_QUIET_S`) and answers `R`, at most `RETRIES` (8) times. The host's line reader
+  for both ways takes kernel lines out of the protocol's lines (`vux_tool._KERNEL_LINE_BYTES`).
+- **A received file replaces the old one by removal and rename**, not by a rename over it
+  (vfat's rename over an existing file is two writes, and a cut between them leaves both names
+  on one chain of clusters, "Time"): `PATH.part` written and synced, `PATH` removed,
+  `PATH.part` renamed, `sync`. A cut leaves the old file, or the new one as `PATH.part`. A
+  transfer that fails removes `PATH.part`. An empty file is the shell's (`true >PATH`):
+  transfer v2 takes 1 byte or more.
+- Tests: `fw_common`'s `tests/download.rs` (the device's bytes for the host's answers),
+  `make test-vuxlink-host` (vuxlink's glue: the console's writes, both ways on fake files),
+  `sim/emu/test_linux_link.py` (vux_tool's side on a model of the shell and vuxlink, with
+  kernel lines spliced into lines, headers and blocks), `test_linux.py`'s `test_vuxlink` (both
+  ways with the card's vuxlink, the RX FIFO's dropped count unchanged), the board's
+  `hw_linux.py` (`link`: a 4 KB round trip with `[TIME]` lines; not on the emulator's CLI,
+  which hands what reached its socket while it was descheduled to the UART back to back).
+
 ## Users and root
 
 The login shell runs as **`dev`** (uid and gid 1000, home `/mnt/sd/home/dev`), not root; root
@@ -542,7 +584,8 @@ together (sync-points.md).
   fixtures with an image in memory as its `Disk`. Its C side keeps to `open`, `pread`,
   `pwrite`, `fsync` and `write` (no stdio, no malloc; check `nm` of `fatcheck.gdb` as for init,
   "Users and root"); the Rust side links `memcpy`, `memset`, `memcmp` and `strlen` from libc
-  and nothing else (`nm` of its staticlib, ~14 KB of code and constants).
+  and nothing else (`nm` of its staticlib, ~14 KB of code and constants). vuxlink ("vuxlink")
+  is built the same way, its tests `make test-vuxlink-host` (also before `test-linux-emu`).
 
 ## Memory budget
 
@@ -654,7 +697,7 @@ paths (`test_linux.py`'s `test_record_measurements`), the board's `hw_linux.py` 
 
 This repository's own programs are buildroot packages of the external tree, one per program
 (the first: `vux9k-memprobe`, which `linux_checks.COMMANDS` runs; on the card too
-`vux9k-fatcheck`, "The SD card"; in the initramfs `vux9k-init`, `vux9k-sysmon` and the setuid
+`vux9k-fatcheck`, "The SD card", and `vux9k-vuxlink`, "vuxlink"; in the initramfs `vux9k-init`, `vux9k-sysmon` and the setuid
 `vux9k-vuxctl`, "Users and root"):
 - The source is in `linux_workspace/userland/<name>/` (with a `Makefile` that builds from
   buildroot's `CC`/`CFLAGS`/`LDFLAGS`); the package in
@@ -674,7 +717,8 @@ This repository's own programs are buildroot packages of the external tree, one 
   stamp (`.vux9k-variant`) rebuilds the port from scratch: CI restores `build/buildroot` from
   its cache under a fresh checkout's mtimes, so the port rebuilds on every CI run. That is
   safe; it costs only time.
-- **A crate that depends on `firmware/fw_common` is built where it is** (`vux9k-fatcheck`):
+- **A crate that depends on `firmware/fw_common` is built where it is** (`vux9k-fatcheck`,
+  `vux9k-vuxlink`):
   buildroot rsyncs a local site into `build/buildroot/build/<pkg>-*/`, where the crate's
   relative path to `fw_common` leads nowhere, so the package passes the source directory as
   the userland Makefile's `CRATE_DIR`, cargo runs there (`--locked`; its `.cargo/config.toml`

@@ -15,8 +15,9 @@ it and writes files, which linux_checks.CARD_CLEANUP removes again; MicroPython 
 its modules extracted at the boot, and its REPL); right after the boot the
 shell's builtins read /proc/meminfo and /proc/buddyinfo, and [MEM] lines give linux_checks'
 memory table. Then vi is driven by linux_checks.VI_SESSIONS' keys and cat shows what each
-session left, the card is cleaned up and unmounted (the shell in / then, the umount as
-root), then a paste at the shell is sent in
+session left, on the board a file goes into the home and back with vux_tool's linux-put and
+linux-get (vuxlink; [TIME] lines with their speed), the card is cleaned up and unmounted (the
+shell in / then, the umount as root), then a paste at the shell is sent in
 one write and as vux_tool.py's monitor paces it: [PASTE] lines give how many of its lines came
 through (the paced one must pass them all). Last `reboot`: init's and the kernel's lines, the
 soft reset's first stage booting the second, whose `linux` boots the kernel again to the
@@ -43,6 +44,7 @@ with the second stage on it (as make test-hw leaves it); the card stays in the b
 import argparse
 import json
 import os
+import random
 import re
 import sys
 import time
@@ -480,6 +482,32 @@ def set_clock(ser, times: dict[str, float], emulator: bool) -> list[str]:
     return check_clock(ser, "after linux-time", emulator)
 
 
+# vux_tool linux-put and linux-get's round trip (vuxlink): this many bytes into the home, back
+LINK_BYTES = 4096
+LINK_FILE = "LINKTEST.BIN"
+
+
+def link(ser, times: dict[str, float]) -> list[str]:
+    """vux_tool linux-put of LINK_BYTES into the home (vuxlink recv), linux-get of it back
+    (vuxlink send), the same bytes, then the file removed; [TIME] lines with their speed.
+    Returns the failures."""
+    data = random.Random(7).randbytes(LINK_BYTES)
+    try:
+        t = time.monotonic()
+        vux_tool.linux_put(ser, data, LINK_FILE)
+        secs = time.monotonic() - t
+        times[f"linux-put ({LINK_BYTES:,} B, {LINK_BYTES / secs:,.0f} B/s)"] = secs
+        t = time.monotonic()
+        got = vux_tool.linux_get(ser, LINK_FILE)
+        secs = time.monotonic() - t
+        times[f"linux-get ({LINK_BYTES:,} B, {LINK_BYTES / secs:,.0f} B/s)"] = secs
+    except (vux_tool.LinuxShellError, vux_tool.LinkError) as e:
+        return [f"vuxlink: {e}"]
+    failures = [] if got == data else [f"linux-get: {len(got)} B back, not the {LINK_BYTES} B put"]
+    run_command(ser, f"rm {LINK_FILE}")
+    return failures
+
+
 def reboot(ser, image: bytes, times: dict[str, float], emulator: bool = False) -> list[str]:
     """reboot at the shell (linux_checks.REBOOT_COMMAND): init's and the kernel's lines and the
     stages' banners up to the second stage's prompt (linux_checks.REBOOT_LINES), then its
@@ -714,6 +742,13 @@ def main(argv=None):
             print("[INFO] the emulator: vi's split steps sent in one write")
         failures += set_clock(ser, times, emulator)
         failures += vi(ser, times, split=not emulator)
+        if emulator:
+            # The CLI hands what reached its socket while the host descheduled it to the UART
+            # back to back, past the 32-byte RX FIFO, and transfer v2 has no retry: the
+            # emulator's are test_linux.py's test_vuxlink, on its own clock
+            print("[INFO] the emulator: linux-put and linux-get are test_linux.py's")
+        else:
+            failures += link(ser, times)
         failures += cleanup(ser)
         failures += pastes(ser, pasted)
         rebooted = reboot(ser, image, times, emulator)

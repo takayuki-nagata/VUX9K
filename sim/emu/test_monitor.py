@@ -128,7 +128,8 @@ class FakePort:
 def test_monitor_paces_a_paste(monkeypatch, tmp_path):
     """The monitor on a pseudo-terminal: a 200-byte paste reaches the port in chunks of at
     most PASTE_CHUNK, PASTE_GAP_MS apart, in order; the board's output reaches the terminal
-    with its bare LFs as CR LF; Ctrl+C goes to the board and Ctrl+] ends it. The gaps are
+    with its bare LFs as CR LF; Ctrl+C goes to the board, Ctrl+] twice sends one Ctrl+] there, and
+    Ctrl+] q ends it. The gaps are
     checked on the times the monitor gave its pacer, not on when the writes arrived: a loaded
     machine can't shorten them."""
     board, host = socket.socketpair()
@@ -162,11 +163,12 @@ def test_monitor_paces_a_paste(monkeypatch, tmp_path):
         while sum(len(d) for _, d in port.writes[1:]) < len(paste) and time.monotonic() < end:
             time.sleep(0.01)
         time.sleep(0.2)  # the board's output read too
-        # Ctrl+C goes to the board (it stops a program there), only Ctrl+] ends the monitor
-        os.write(master, b"\x03")
-        while sum(len(d) for _, d in port.writes[1:]) < len(paste) + 1 and time.monotonic() < end:
+        # Ctrl+C goes to the board (it stops a program there), Ctrl+] twice is one Ctrl+]
+        # there, and only Ctrl+] q ends the monitor
+        os.write(master, b"\x03\x1d\x1d")
+        while sum(len(d) for _, d in port.writes[1:]) < len(paste) + 2 and time.monotonic() < end:
             time.sleep(0.01)
-        os.write(master, b"\x1d")
+        os.write(master, b"\x1dq")
 
     t = threading.Thread(target=keys, daemon=True)
     t.start()
@@ -184,10 +186,78 @@ def test_monitor_paces_a_paste(monkeypatch, tmp_path):
     # The first write is the monitor's own CR for a fresh prompt
     assert port.writes[0][1] == b"\r"
     sent = port.writes[1:]
-    assert b"".join(d for _, d in sent) == paste + b"\x03"
+    assert b"".join(d for _, d in sent) == paste + b"\x03\x1d"
     assert all(len(d) <= vux_tool.PASTE_CHUNK for _, d in sent), [len(d) for _, d in sent]
     # Each chunk as the pacer gave it, GAP apart on the monitor's clock (less a rounding)
     assert [d for _, d in popped] == [d for _, d in sent]
     times = [t for t, _ in popped]
     assert all(b - a >= GAP - 1e-9 for a, b in zip(times, times[1:], strict=False)), times
     assert b"s2> ls\r\nVUX9K\r\n" in out_path.read_bytes()
+
+
+def test_monitor_keys_split_the_boards_from_the_monitors():
+    keys = vux_tool.MonitorKeys()
+    assert keys.feed(b"ls\r") == [b"ls\r"]
+    assert keys.feed(b"ab\x1dtcd") == [b"ab", "t", b"cd"]
+    assert keys.feed(b"\x1d\x1d") == [b"\x1d"]
+    assert keys.feed(b"\x1dx") == ["?"]
+    # Ctrl+] at the end of what came waits for the next key
+    assert keys.feed(b"x\x1d") == [b"x"]
+    assert keys.feed(b"qy") == ["q", b"y"]
+    assert set(vux_tool.MONITOR_COMMANDS) == {ord(c) for c in "tpgq"}
+    assert all(f"{c} " in vux_tool.MONITOR_HELP for c in "tpgq")
+
+
+def test_monitor_commands(monkeypatch, tmp_path):
+    """t, p and g on the port: what each passes to linux_time, linux_put and linux_get, the
+    names asked for (a default from the other one), and a failure reported, not raised."""
+    calls: list[tuple] = []
+    said: list[str] = []
+
+    def linux_time(ser):
+        calls.append(("time",))
+        return ""
+
+    def linux_put(ser, data, remote, cb):
+        calls.append(("put", data, remote))
+        return "[OK] 3 bytes"
+
+    def linux_get(ser, remote, cb):
+        calls.append(("get", remote))
+        return b"got"
+
+    monkeypatch.setattr(vux_tool, "linux_time", linux_time)
+    monkeypatch.setattr(vux_tool, "linux_put", linux_put)
+    monkeypatch.setattr(vux_tool, "linux_get", linux_get)
+    local = tmp_path / "a.txt"
+    local.write_bytes(b"abc")
+
+    def run(key, answers):
+        it = iter(answers)
+        vux_tool.monitor_command("port", key, ask=lambda q: next(it), say=lambda *a, **kw: said.append(a[0]))
+
+    run("t", [])
+    run("p", [str(local), ""])
+    run("p", [str(local), "/mnt/sd/b.txt"])
+    run("p", [""])  # nothing asked for: nothing done
+    monkeypatch.chdir(tmp_path)
+    run("g", ["/mnt/sd/VUX9K/LOG.TXT", ""])
+    run("g", ["x", str(tmp_path / "y.bin")])
+    assert calls == [
+        ("time",),
+        ("put", b"abc", "a.txt"),
+        ("put", b"abc", "/mnt/sd/b.txt"),
+        ("get", "/mnt/sd/VUX9K/LOG.TXT"),
+        ("get", "x"),
+    ]
+    assert (tmp_path / "LOG.TXT").read_bytes() == b"got"
+    assert (tmp_path / "y.bin").read_bytes() == b"got"
+
+    def fails(ser, remote, cb):
+        raise vux_tool.LinkError("[ERR] Answer timeout at block 0")
+
+    monkeypatch.setattr(vux_tool, "linux_get", fails)
+    run("g", ["x", ""])
+    assert said[-1].endswith("[ERR] Answer timeout at block 0")
+    run("p", [str(tmp_path / "missing"), ""])
+    assert "No such file" in said[-1]

@@ -263,16 +263,24 @@ python3 tools/vux_tool.py run-app VUX9K/APPS/HACK.BIN
 # 5. Build a FAT32 card image, for the emulator (--sd), without a board
 python3 tools/vux_tool.py mkfat sd.img --file VUX9K/STAGE2.BIN=build/firmware/stage2/STAGE2.BIN
 
-# 6. Interactive Serial Monitor (115200 bps; Ctrl+] leaves it, Ctrl+C goes to the board). What you type or
+# 6. Interactive Serial Monitor (115200 bps; Ctrl+C goes to the board). What you type or
 #    paste goes to the board 16 bytes at a time, 20 ms apart (--paste-chunk, --paste-gap-ms;
 #    0: no pacing): Linux polls the UART's 32-byte RX FIFO every 10 ms, and a paste sent back
-#    to back loses bytes
+#    to back loses bytes. Ctrl+] then a key is the monitor's: q leaves it; at Linux's prompt,
+#    t sets its clock (6a), p puts a file on it and g gets one (6b), asking for the names;
+#    Ctrl+] twice sends one Ctrl+] to the board
 python3 tools/vux_tool.py monitor
 
 # 6a. At Linux's shell prompt: set its clock to the host's (it types `settime EPOCH OFFSET`;
 #     the card keeps the clock across boots, and the time zone's offset, the host's unless
 #     --offset MINUTES, applies from the next boot)
 python3 tools/vux_tool.py linux-time
+
+# 6b. At Linux's shell prompt: a file to it and one from it (vuxlink on the card; the board's
+#     path relative to the shell's directory, the file's name by default). ~1.3 KB/s to the
+#     board: for small files (the Image and MicroPython go with the second stage's put)
+python3 tools/vux_tool.py linux-put notes.txt
+python3 tools/vux_tool.py linux-get /mnt/sd/VUX9K/LOG.TXT
 
 # 7. Trigger a hardware FPGA reset (openFPGALoader --reset: the FPGA reloads the bitstream
 #    from flash, so one loaded into SRAM with `make prog-sram` is gone)
@@ -404,7 +412,9 @@ keeps it in `\VUX9K\LINUX\CLOCK`: Linux saves the clock there at `reboot`, `halt
 it starts at the time last saved. The offset east of UTC that `settime` keeps is the shell's
 `TZ` and the card's FAT time stamps' zone (vfat's `time_offset`), so a PC shows the files'
 times right. The card is mounted with `utf8`: long names a PC wrote in other scripts read as
-UTF-8.
+UTF-8. `vux_tool.py linux-put` and `linux-get` (or the monitor's Ctrl+] p and g) move a file
+between the host and the board while the shell runs: they type `vuxlink recv PATH` or
+`vuxlink send PATH` at its prompt, which holds the console for the transfer.
 
 ---
 

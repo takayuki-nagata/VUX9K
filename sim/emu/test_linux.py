@@ -35,6 +35,7 @@ for each command are printed by test_record_measurements. The board's test is sc
 (make test-hw-linux), which test_board_script_on_the_emulator runs here against the CLI.
 """
 
+import binascii
 import datetime
 import json
 import math
@@ -118,6 +119,8 @@ IDLE_S = 10
 RECLAIM: dict[str, str] = {}
 # What test_paste saw, per boot path and way of sending
 PASTE: dict[str, str] = {}
+# vuxlink's transfers (test_vuxlink): the speed, in emulated time
+LINK: dict[str, str] = {}
 # What test_pylib_extraction saw: each boot's cycles to the prompt, by its label
 PYLIB_BOOTS: dict[str, int] = {}
 # What the launcher python costs and what its tests saw (test_python,
@@ -1063,6 +1066,46 @@ def test_history(linux):
     assert "echo hist-one" in out, out
 
 
+def test_vuxlink(linux, monkeypatch):
+    """vux_tool's linux-put and linux-get with the card's vuxlink (docs/agents/linux.md,
+    "vuxlink"), on the emulator's clock: files into the home and back, the same bytes (a block
+    and a bit, exactly a block, one byte, none), one put over an existing file, none of the RX
+    FIFO's bytes dropped at linux-put's pacing, no PATH.part left, a file that isn't there
+    refused, and the console the shell's again after each (its echo). Before test_paste, whose
+    paste overruns the RX FIFO on purpose."""
+    soc = linux.soc
+    monkeypatch.setattr(vux_tool, "time", EmuClock(soc))
+    ser = EmuSerial(soc, timeout=0.05)
+    rng = random.Random(9)
+    files = {
+        "LINKA.BIN": rng.randbytes(1300),
+        "LINKB.BIN": rng.randbytes(512),
+        "LINKC.BIN": b"x",
+        "LINKD.BIN": b"",
+    }
+    dropped = soc.uart_rx_dropped
+    for name, data in files.items():
+        t = soc.cycle
+        ok = vux_tool.linux_put(ser, data, name)
+        assert ok.endswith(f"{len(data)} bytes CRC {binascii.crc32(data) & 0xFFFFFFFF:08X}"), ok
+        if len(data) > 1000:
+            LINK[f"{linux.how}: linux-put"] = f"{len(data)} B in {(soc.cycle - t) / CLK_HZ:.1f} s"
+    assert soc.uart_rx_dropped == dropped, "linux-put's pacing overran the RX FIFO"
+    files["LINKA.BIN"] = rng.randbytes(700)
+    vux_tool.linux_put(ser, files["LINKA.BIN"], "LINKA.BIN")
+    for name, data in files.items():
+        t = soc.cycle
+        assert vux_tool.linux_get(ser, name) == data, name
+        if len(data) > 600:
+            LINK[f"{linux.how}: linux-get"] = f"{len(data)} B in {(soc.cycle - t) / CLK_HZ:.1f} s"
+    with pytest.raises(vux_tool.LinkError, match="No such file"):
+        vux_tool.linux_get(ser, "NOFILE.BIN")
+    out = command(linux, "ls -a; echo link-echo")
+    assert "echo link-echo" in out and "\nlink-echo" in out.replace("\r\n", "\n"), out
+    assert ".part" not in out and all(name in out for name in files), out
+    command(linux, "rm " + " ".join(files))
+
+
 def test_reboot(linux):
     """reboot at the shell: init stops every process, syncs and unmounts the card (vfat's
     dirty bit, set while it was mounted, clear again), and the kernel's syscon-reboot
@@ -1803,7 +1846,7 @@ def test_board_script_with_emulator_stalls(tmp_path):
 
 def test_record_measurements(record_property, capsys):
     """Asserts nothing about speed: prints what the tests above measured (run last)."""
-    if not (MEASURED or MEMORY or SYSMON_CPU or RECLAIM or PASTE or PYLIB_BOOTS or LAUNCHER):
+    if not (MEASURED or MEMORY or SYSMON_CPU or RECLAIM or PASTE or LINK or PYLIB_BOOTS or LAUNCHER):
         pytest.skip("nothing measured")
     with capsys.disabled():
         print(f"\nnoMMU Linux on the emulator (18 MHz: {CLK_HZ:,} cycles a second)")
@@ -1827,6 +1870,9 @@ def test_record_measurements(record_property, capsys):
         for how, text in PASTE.items():
             print(f"  {how} paste: {text}")
             record_property(f"{how} paste", text)
+        for how, text in LINK.items():
+            print(f"  {how}: {text}")
+            record_property(how, text)
         # What pylib adds to the boot: its extraction at a card's first boot, its look at
         # PYLIB.VER at the next ones, each against the boot without the archive
         ref = PYLIB_BOOTS.get("pylib: without PYLIB.TAR")

@@ -11,7 +11,8 @@ For the two-stage boot on the Tang Nano 9K and its emulator:
   and installing a second stage as \\VUX9K\\STAGE2.BIN (install-stage2),
 - the second stage's prompt: files on the card (ls, mkdir, put) and starting an application
   (run-app),
-- Linux's shell on the board's console: its clock set from the host's (linux-time),
+- Linux's shell on the board's console: its clock set from the host's (linux-time), files to
+  and from it (linux-put, linux-get: vuxlink),
 - transfer v2 (send_upload_v2) and the functions the tests use.
 """
 
@@ -20,6 +21,7 @@ import binascii
 import glob
 import os
 import re
+import shlex
 import struct
 import sys
 import time
@@ -352,6 +354,100 @@ def monitor_output(data):
     return data.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
 
 
+# The monitor's own keys: Ctrl+] and then one of MONITOR_COMMANDS; Ctrl+] twice sends one to the
+# board (telnet's escape character; Ctrl+C goes to the board, where it stops a program)
+MONITOR_PREFIX = 0x1D
+MONITOR_COMMANDS = {
+    ord("t"): "set Linux's clock to the host's (linux-time)",
+    ord("p"): "put a file on Linux (linux-put)",
+    ord("g"): "get a file from Linux (linux-get)",
+    ord("q"): "quit",
+}
+MONITOR_HELP = (
+    "Ctrl+] then: "
+    + ", ".join(f"{chr(k)} {v}" for k, v in MONITOR_COMMANDS.items())
+    + "; Ctrl+] again: Ctrl+] to the board"
+)
+
+
+class MonitorKeys:
+    """The keys typed into the monitor, split into what goes to the board and the monitor's
+    commands: feed() returns a list of bytes (for the board) and str (a command's key, or "?"
+    for a key after Ctrl+] that is none). A Ctrl+] at the end of what came waits for the next."""
+
+    def __init__(self):
+        self.prefixed = False
+
+    def feed(self, data):
+        out: list[bytes | str] = []
+        board = bytearray()
+        for b in data:
+            if self.prefixed:
+                self.prefixed = False
+                if b == MONITOR_PREFIX:
+                    board.append(b)
+                    continue
+                if board:
+                    out.append(bytes(board))
+                    board = bytearray()
+                out.append(chr(b) if b in MONITOR_COMMANDS else "?")
+            elif b == MONITOR_PREFIX:
+                self.prefixed = True
+            else:
+                board.append(b)
+        if board:
+            out.append(bytes(board))
+        return out
+
+
+def _monitor_ask(question):
+    """A line from the user (the terminal cooked meanwhile by the caller); "" on EOF."""
+    try:
+        return input(question).strip()
+    except EOFError:
+        return ""
+
+
+def monitor_command(ser, key, ask=_monitor_ask, say=print):
+    """One of MONITOR_COMMANDS but q, run on the port: the file names asked for with ask().
+    Reports with say(); returns nothing (a failure is reported, the monitor goes on)."""
+
+    def progress(i, n):
+        say(f"\r  block {i + 1}/{n}", end="", flush=True)
+
+    try:
+        if key == "t":
+            out = linux_time(ser)
+            say("[vux_tool] the board's clock set to the host's" + (f": {out}" if out else ""))
+        elif key == "p":
+            local = _monitor_ask_path(ask, "put: the host's file? ")
+            if not local:
+                return
+            remote = ask(f"put: the board's path? [{os.path.basename(local)}] ") or os.path.basename(local)
+            with open(local, "rb") as f:
+                data = f.read()
+            t = time.monotonic()
+            ok = linux_put(ser, data, remote, progress)
+            say(f"\n[vux_tool] {remote}: {ok} ({time.monotonic() - t:.1f} s)")
+        elif key == "g":
+            remote = ask("get: the board's path? ")
+            if not remote:
+                return
+            local = ask(f"get: the host's file? [{os.path.basename(remote)}] ") or os.path.basename(remote)
+            t = time.monotonic()
+            data = linux_get(ser, remote, progress)
+            with open(local, "wb") as out:
+                out.write(data)
+            say(f"\n[vux_tool] {local}: {len(data)} bytes ({time.monotonic() - t:.1f} s)")
+    except (LinuxShellError, LinkError, OSError) as e:
+        say(f"\n[vux_tool] {e}")
+
+
+def _monitor_ask_path(ask, question):
+    path = ask(question)
+    return os.path.expanduser(path) if path else ""
+
+
 def cmd_monitor(args):
     """Interactive Full-Duplex Serial Terminal Monitor"""
     ser = open_port(args.port, baudrate=args.baud, timeout=0.05)
@@ -359,7 +455,8 @@ def cmd_monitor(args):
     drain_serial(ser, timeout=0.1)
 
     print(f"=== Connected to VUX9K on {args.port} ({args.baud} bps) ===")
-    print("Interactive mode active: Type commands directly. Press Ctrl+] to exit (Ctrl+C goes to the board).\n")
+    print("Interactive mode active: type commands directly. Ctrl+C goes to the board.")
+    print(MONITOR_HELP + ".\n")
 
     # Send return to trigger fresh prompt
     ser.write(b"\r")
@@ -370,13 +467,14 @@ def cmd_monitor(args):
     import tty
 
     pacer = Pacer(args.paste_chunk, args.paste_gap_ms / 1000)
+    keys = MonitorKeys()
     is_tty = sys.stdin.isatty()
     old_settings = None
-    if is_tty:
-        old_settings = termios.tcgetattr(sys.stdin)
+
+    def raw():
         # Raw: every key as it is typed (Enter as CR, which Linux's tty turns into LF, ICRNL,
         # and vi takes as it is), Ctrl+C as 0x03 to the board (it stops a program there: Linux's
-        # shell, MicroPython's REPL), only Ctrl+] below leaves
+        # shell, MicroPython's REPL), only Ctrl+] below is the monitor's
         tty.setraw(sys.stdin.fileno())
         # Output post-processing on again, for this tool's own lines (monitor_output gives the
         # board's bytes CR LF already)
@@ -386,6 +484,10 @@ def cmd_monitor(args):
             termios.tcsetattr(sys.stdin, termios.TCSADRAIN, mode)
         except Exception:
             pass
+
+    if is_tty:
+        old_settings = termios.tcgetattr(sys.stdin)
+        raw()
 
     try:
         while True:
@@ -400,13 +502,34 @@ def cmd_monitor(args):
             readable, _, _ = select.select(rlist, [], [], 0.05 if due is None else min(0.05, due))
 
             if is_tty and sys.stdin.fileno() in readable:
-                key = os.read(sys.stdin.fileno(), 1024)
-                if not key:
+                typed = os.read(sys.stdin.fileno(), 1024)
+                if not typed:
                     break
-                # The exit hotkey (Ctrl+]: 0x1D); Ctrl+C (0x03) goes to the board like any key
-                if b"\x1d" in key:
+                quit_ = False
+                for part in keys.feed(typed):
+                    if isinstance(part, bytes):
+                        pacer.push(part)
+                    elif part == "q":
+                        quit_ = True
+                        break
+                    elif part == "?":
+                        print("\r\n[vux_tool] " + MONITOR_HELP)
+                    else:
+                        # A command takes the port: what was typed before it goes first, then
+                        # the terminal is cooked for its questions
+                        rest = bytes(pacer.pending)
+                        pacer.pending.clear()
+                        if rest:
+                            ser.write(rest)
+                            ser.flush()
+                        if old_settings is not None:
+                            termios.tcsetattr(sys.stdin, termios.TCSADRAIN, old_settings)
+                        print()
+                        monitor_command(ser, part)
+                        if old_settings is not None:
+                            raw()
+                if quit_:
                     break
-                pacer.push(key)
 
             chunk = pacer.pop(time.monotonic())
             if chunk:
@@ -499,52 +622,78 @@ class UploadError(Exception):
     """A transfer v2 that failed: the device's [ERR] line, or what the host saw."""
 
 
-def _upload_line(ser, deadline):
-    """The device's next transfer line ([READY...], [LEN:...], [OK]..., [ERR]...); other
-    lines (echo, banners) are skipped."""
+# A kernel line spliced into a transfer's line (Linux's console is also the kernel's: vuxlink)
+_KERNEL_LINE_BYTES = re.compile(rb"\[ *\d+\.\d{6}\] [^\r\n]*\r?\n")
+
+
+def _upload_line(ser, deadline, fail=None):
+    """The device's next transfer line ([READY...], [LEN:...], [GET-LEN:...], [OK]...,
+    [ERR]...), with any kernel line spliced into it taken out; other lines (echo, banners) are
+    skipped. fail: a pattern for lines that end the exchange (a shell's "not found"), raised
+    as UploadError."""
     buf = b""
     while time.monotonic() < deadline:
         buf += ser.read_until(b"\n")
         if buf.endswith(b"\n"):
+            buf = _KERNEL_LINE_BYTES.sub(b"", buf)
+            if not buf.endswith(b"\n"):
+                continue
             line = buf.decode("ascii", errors="replace").strip()
             buf = b""
-            if line.startswith(("[READY", "[LEN:", "[OK]", "[ERR]")):
+            if line.startswith(("[READY", "[LEN:", "[GET-LEN:", "[OK]", "[ERR]")):
                 return line
+            if fail is not None and fail.search(line):
+                raise UploadError(line)
     raise UploadError(f"no answer from the device (received {buf!r})")
 
 
-def _upload_expect(ser, want, deadline):
-    line = _upload_line(ser, deadline)
+def _upload_expect(ser, want, deadline, fail=None):
+    line = _upload_line(ser, deadline, fail)
     if line.startswith("[ERR]") or not line.startswith(want):
         raise UploadError(line)
     return line
 
 
-def send_upload_v2(ser, data, progress_cb=None, timeout=10.0, crc_override=None):
+def _write_paced(ser, data, pace):
+    """data to the port: at once, or (chunk, gap) chunk bytes at a time, gap seconds apart."""
+    if not pace:
+        ser.write(data)
+        ser.flush()
+        return
+    chunk, gap = pace
+    for at in range(0, len(data), chunk):
+        if at:
+            time.sleep(gap)
+        ser.write(data[at : at + chunk])
+        ser.flush()
+
+
+def send_upload_v2(ser, data, progress_cb=None, timeout=10.0, crc_override=None, pace=None, fail=None):
     """Send data with transfer v2 (fw_common::upload::upload_v2), once the device's command
     for it has been given: the length, 512-byte blocks each after the device's
     [READY-BLK:i], then the CRC-32. Returns the device's [OK] line; raises UploadError
-    with its [ERR] line. timeout applies to each line."""
+    with its [ERR] line. timeout applies to each line. pace: (chunk, gap) for each block's
+    bytes (_write_paced: Linux's console takes ~3 KB/s), none for the stages, which read as
+    fast as the line; fail: _upload_line's."""
 
     def deadline():
         return time.monotonic() + timeout
 
-    _upload_expect(ser, "[READY-V2]", deadline())
+    _upload_expect(ser, "[READY-V2]", deadline(), fail)
     ser.write(struct.pack("<I", len(data)))
     ser.flush()
-    _upload_expect(ser, f"[LEN:{len(data)}]", deadline())
+    _upload_expect(ser, f"[LEN:{len(data)}]", deadline(), fail)
     blocks = range(0, len(data), UPLOAD_V2_BLOCK)
     for i, at in enumerate(blocks):
-        _upload_expect(ser, f"[READY-BLK:{i}]", deadline())
-        ser.write(data[at : at + UPLOAD_V2_BLOCK])
-        ser.flush()
+        _upload_expect(ser, f"[READY-BLK:{i}]", deadline(), fail)
+        _write_paced(ser, data[at : at + UPLOAD_V2_BLOCK], pace)
         if progress_cb:
             progress_cb(i, len(blocks))
-    _upload_expect(ser, "[READY-CRC]", deadline())
+    _upload_expect(ser, "[READY-CRC]", deadline(), fail)
     crc = crc_override if crc_override is not None else binascii.crc32(data) & 0xFFFFFFFF
     ser.write(struct.pack("<I", crc))
     ser.flush()
-    return _upload_expect(ser, "[OK]", deadline())
+    return _upload_expect(ser, "[OK]", deadline(), fail)
 
 
 # ----- The two-stage boot: the first stage's prompt, RAM boot, second-stage install -----
@@ -866,6 +1015,190 @@ def linux_time(ser, offset_min=None, timeout=10.0):
     return out
 
 
+# ----- vuxlink: files to and from Linux over its console (docs/agents/linux.md, "vuxlink") -----
+
+# A block's bytes go this many at a time, this far apart: Linux's liteuart takes the 32-byte RX
+# FIFO on the timer tick (HZ 100), so two chunks fit between two polls even when one is late
+# by a tick (as the monitor's paste, PASTE_CHUNK; faster than its 20 ms, as nothing else is
+# typed meanwhile). ~1.3 KB/s
+LINUX_PUT_CHUNK = 16
+LINUX_PUT_GAP_MS = 12
+# fw_common::download's: the host's answers, and how often a block is asked for again
+LINUX_GET_GO = b"A"
+LINUX_GET_AGAIN = b"R"
+LINUX_GET_RETRIES = 8
+# A block that came broken (a kernel line in it) is asked for again once the console has been
+# quiet this long: what came after it is then gone
+LINUX_GET_QUIET_S = 0.5
+VUXLINK = "vuxlink"
+# What the shell or vuxlink says when it doesn't start: its line ends the exchange
+_VUXLINK_FAILED = re.compile(r"^(vuxlink: |.*: not found$|usage: vuxlink)")
+
+
+class LinkError(Exception):
+    """A linux-put or linux-get that failed: vuxlink's [ERR] line or the shell's, or what the
+    host saw."""
+
+
+def _vuxlink_start(ser, cmd, path):
+    """vuxlink typed at the shell's prompt (raises LinuxShellError without one)."""
+    linux_prompt(ser)
+    try:
+        linux_send_line(ser, f"{VUXLINK} {cmd} {shlex.quote(path)}")
+    except TimeoutError as e:
+        raise LinuxShellError(str(e)) from None
+
+
+def _vuxlink_prompt(ser, timeout, text=""):
+    """Back at the prompt after vuxlink (its console the shell's again)."""
+    try:
+        linux_read_until(ser, LINUX_PROMPT, timeout, text)
+    except TimeoutError as e:
+        raise LinkError(f"no prompt after vuxlink: {e}") from None
+
+
+def linux_put(ser, data, remote, progress_cb=None, timeout=10.0, chunk=LINUX_PUT_CHUNK, gap_ms=LINUX_PUT_GAP_MS):
+    """At Linux's shell prompt: data into the board's file `remote` (relative to the shell's
+    directory), with `vuxlink recv` and transfer v2, each block's bytes paced (chunk bytes,
+    gap_ms apart). Returns vuxlink's [OK] line; raises LinuxShellError without a prompt,
+    LinkError when the transfer failed (the file is then as it was). An empty file is the
+    shell's (transfer v2 takes 1 byte or more): `true >PATH`, which says nothing unless it
+    fails."""
+    if not data:
+        linux_prompt(ser)
+        line = f"true >{shlex.quote(remote)}"
+        try:
+            text = linux_send_line(ser, line)
+            text = linux_read_until(ser, LINUX_PROMPT, timeout, text)
+        except TimeoutError as e:
+            raise LinkError(f"linux-put {remote}: {e}") from None
+        out = linux_without_kernel_lines(text)
+        out = LINUX_PROMPT.sub("", out[out.find(line) + len(line) :]).strip()
+        if out:
+            raise LinkError(f"linux-put {remote}: {out}")
+        return f"[OK] 0 bytes CRC {0:08X}"
+    _vuxlink_start(ser, "recv", remote)
+    try:
+        ok = send_upload_v2(ser, data, progress_cb, timeout, pace=(chunk, gap_ms / 1000), fail=_VUXLINK_FAILED)
+    except UploadError as e:
+        try:
+            _vuxlink_prompt(ser, timeout)
+        except LinkError:
+            pass
+        raise LinkError(f"linux-put {remote}: {e}") from None
+    _vuxlink_prompt(ser, timeout)
+    return ok
+
+
+class _Bytes:
+    """The console's bytes as they come, kept until taken."""
+
+    def __init__(self, ser):
+        self.ser = ser
+        self.buf = b""
+
+    def more(self):
+        """What has come since; b"" when nothing did within the port's timeout."""
+        got = self.ser.read(max(1, getattr(self.ser, "in_waiting", 0) or 1))
+        self.buf += got
+        return got
+
+    def error(self):
+        """vuxlink's [ERR] line, once it is whole; None before."""
+        at = self.buf.find(b"[ERR] ")
+        end = self.buf.find(b"\n", at)
+        if at < 0 or end < 0:
+            return None
+        return self.buf[at:end].decode("ascii", errors="replace").strip()
+
+
+def _get_block(rx, index, n, timeout, quiet):
+    """Block index (n bytes) of `vuxlink send`: its bytes, or None when it came broken (a CRC
+    that doesn't match, a header that never came whole while the console went quiet). Raises
+    LinkError on vuxlink's [ERR] line or when nothing comes within timeout."""
+    head = b"[BLK:%d]\n" % index
+    end = time.monotonic() + timeout
+    last = time.monotonic()
+    while True:
+        at = rx.buf.find(head)
+        if at >= 0 and len(rx.buf) >= at + len(head) + n + 4:
+            start = at + len(head)
+            data = rx.buf[start : start + n]
+            (crc,) = struct.unpack("<I", rx.buf[start + n : start + n + 4])
+            rx.buf = rx.buf[start + n + 4 :]
+            return data if binascii.crc32(data) & 0xFFFFFFFF == crc else None
+        err = rx.error()
+        if err:
+            raise LinkError(err)
+        now = time.monotonic()
+        if rx.more():
+            last = now
+        elif rx.buf and now - last >= quiet:
+            return None
+        elif now >= end:
+            raise LinkError(f"block {index}: nothing within {timeout} s (received {rx.buf[-200:]!r})")
+
+
+def _quiet(rx, quiet, timeout):
+    """Wait until the console has sent nothing for `quiet` seconds, dropping what came."""
+    end = time.monotonic() + timeout
+    last = time.monotonic()
+    while time.monotonic() - last < quiet and time.monotonic() < end:
+        if rx.more():
+            last = time.monotonic()
+    rx.buf = b""
+
+
+def linux_get(ser, remote, progress_cb=None, timeout=10.0, quiet=LINUX_GET_QUIET_S):
+    """At Linux's shell prompt: the board's file `remote` with `vuxlink send`
+    (fw_common::download: each 512-byte block with its CRC-32, asked for again when it came
+    broken). Returns its bytes; raises LinuxShellError without a prompt, LinkError when the
+    transfer failed."""
+    _vuxlink_start(ser, "send", remote)
+    try:
+        line = _upload_expect(ser, "[GET-LEN:", time.monotonic() + timeout, _VUXLINK_FAILED)
+    except UploadError as e:
+        _vuxlink_prompt(ser, timeout)
+        raise LinkError(f"linux-get {remote}: {e}") from None
+    m = re.fullmatch(r"\[GET-LEN:(\d+)\]", line)
+    if not m:
+        raise LinkError(f"linux-get {remote}: {line!r}")
+    length = int(m.group(1))
+    ser.write(LINUX_GET_GO)
+    ser.flush()
+    rx = _Bytes(ser)
+    data = bytearray()
+    blocks = (length + UPLOAD_V2_BLOCK - 1) // UPLOAD_V2_BLOCK
+    for i in range(blocks):
+        n = min(UPLOAD_V2_BLOCK, length - len(data))
+        for _ in range(LINUX_GET_RETRIES + 1):
+            block = _get_block(rx, i, n, timeout, quiet)
+            if block is not None:
+                break
+            _quiet(rx, quiet, timeout)
+            ser.write(LINUX_GET_AGAIN)
+            ser.flush()
+        else:
+            # vuxlink has given up too ([ERR] Too many retries)
+            _vuxlink_prompt(ser, timeout)
+            raise LinkError(f"linux-get {remote}: block {i} broken {LINUX_GET_RETRIES + 1} times")
+        data += block
+        ser.write(LINUX_GET_GO)
+        ser.flush()
+        if progress_cb:
+            progress_cb(i, blocks)
+    # vuxlink's [OK] line: the length and the CRC-32 of the whole
+    want = b"[OK] %d bytes CRC %08X" % (length, binascii.crc32(bytes(data)) & 0xFFFFFFFF)
+    end = time.monotonic() + timeout
+    while want not in _KERNEL_LINE_BYTES.sub(b"", rx.buf):
+        err = rx.error()
+        if err or time.monotonic() >= end:
+            raise LinkError(f"linux-get {remote}: {err or f'no {want!r}: {rx.buf[-200:]!r}'}")
+        rx.more()
+    _vuxlink_prompt(ser, timeout, rx.buf.decode("utf-8", errors="replace"))
+    return bytes(data)
+
+
 # =====================================================================
 # CLI Command Wrappers
 # =====================================================================
@@ -1165,6 +1498,39 @@ def cmd_linux_time(args):
         ser.close()
 
 
+def _progress(i, n):
+    print(f"\r  block {i + 1}/{n}", end="", flush=True)
+
+
+def cmd_linux_put(args):
+    data = _read_file(args.local)
+    remote = args.remote or os.path.basename(args.local)
+    ser = open_port(args.port, baudrate=args.baud)
+    try:
+        t = time.monotonic()
+        ok = linux_put(ser, data, remote, _progress, chunk=args.chunk, gap_ms=args.gap_ms)
+        print(f"\n{remote}: {ok} ({time.monotonic() - t:.1f} s)")
+    except (LinuxShellError, LinkError) as e:
+        sys.exit(f"\n{e}")
+    finally:
+        ser.close()
+
+
+def cmd_linux_get(args):
+    local = args.local or os.path.basename(args.remote)
+    ser = open_port(args.port, baudrate=args.baud)
+    try:
+        t = time.monotonic()
+        data = linux_get(ser, args.remote, _progress)
+    except (LinuxShellError, LinkError) as e:
+        sys.exit(f"\n{e}")
+    finally:
+        ser.close()
+    with open(local, "wb") as f:
+        f.write(data)
+    print(f"\n{local}: {len(data)} bytes ({time.monotonic() - t:.1f} s)")
+
+
 def main():
     parser = argparse.ArgumentParser(description="VUX9K Host Tooling")
     parser.add_argument("--port", default="auto", help="Serial/FTDI port URL (default: auto)")
@@ -1176,7 +1542,10 @@ def main():
     subparsers.add_parser("reset", help="Trigger FPGA hardware reset via openFPGALoader")
 
     # monitor
-    sub_mon = subparsers.add_parser("monitor", help="Open serial terminal monitor")
+    sub_mon = subparsers.add_parser(
+        "monitor",
+        help="Open serial terminal monitor (Ctrl+] then t, p, g or q: linux-time, linux-put, linux-get, quit)",
+    )
     sub_mon.add_argument(
         "--paste-chunk",
         type=int,
@@ -1264,6 +1633,30 @@ def main():
         help="time zone offset east of UTC in minutes (default: the host's; applied from the next boot)",
     )
 
+    sub_lput = subparsers.add_parser(
+        "linux-put",
+        help="Put a file on Linux over its console (types vuxlink recv at the shell's prompt; ~1.3 KB/s)",
+    )
+    sub_lput.add_argument("local", help="the host's file")
+    sub_lput.add_argument(
+        "remote", nargs="?", help="the board's path (default: the file's name, in the shell's directory)"
+    )
+    sub_lput.add_argument(
+        "--chunk", type=int, default=LINUX_PUT_CHUNK, help=f"bytes at a time (default: {LINUX_PUT_CHUNK})"
+    )
+    sub_lput.add_argument(
+        "--gap-ms",
+        type=float,
+        default=LINUX_PUT_GAP_MS,
+        help=f"ms from one chunk to the next within a block (default: {LINUX_PUT_GAP_MS})",
+    )
+
+    sub_lget = subparsers.add_parser(
+        "linux-get", help="Get a file from Linux over its console (types vuxlink send at the shell's prompt)"
+    )
+    sub_lget.add_argument("remote", help="the board's path (relative to the shell's directory)")
+    sub_lget.add_argument("local", nargs="?", help="the host's file (default: the remote file's name, here)")
+
     args = parser.parse_args()
     if args.command == "linux" and args.dtb is None and args.image is not None:
         parser.error("linux takes both files (IMAGE DTB) or neither")
@@ -1308,6 +1701,10 @@ def _dispatch(args):
         cmd_linux(args)
     elif args.command == "linux-time":
         cmd_linux_time(args)
+    elif args.command == "linux-put":
+        cmd_linux_put(args)
+    elif args.command == "linux-get":
+        cmd_linux_get(args)
 
 
 if __name__ == "__main__":

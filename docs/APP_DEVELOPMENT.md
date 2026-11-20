@@ -72,7 +72,8 @@ it write itself to the card as `STAGE2.BIN`, keeping the previous one as `STAGE2
 `STAGE2.BIN` is missing, broken or older than the first stage starts (v10, below), the first
 stage starts `STAGE2.OLD`. `run` is the RAM boot
 alone, for trying a second stage or recovering a card. `monitor` opens a plain terminal
-(Ctrl+] leaves it); it sends what you type or paste 16 bytes at a time, 20 ms apart, as
+(Ctrl+] q leaves it; Ctrl+] t, p and g are `linux-time`, `linux-put` and `linux-get` at
+Linux's prompt); it sends what you type or paste 16 bytes at a time, 20 ms apart, as
 Linux reads the UART's 32-byte RX FIFO every 10 ms (`--paste-chunk`, `--paste-gap-ms`).
 
 The second stage is a file manager and launcher (`help` lists its commands; the README's
