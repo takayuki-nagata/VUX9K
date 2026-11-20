@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 //! The firmware's hardware-independent logic: the SoC's address map, the VUX9 v4 file
-//! header, CRC32, transfer v2 (`upload`), FAT32 (`fat`) with the second stage's files
+//! header, CRC32, transfer v2 (`upload`) and its way back (`download`, Linux's vuxlink), FAT32 (`fat`) with the second stage's files
 //! (`fat::stage2`), the first stage's RAM boot (`boot`), the second stage's launcher
 //! (`launch`), its kernel loader (`linux`) and command line (`shell`), and number
 //! formatting. No MMIO here (the drivers pass themselves in as traits), so all of it is tested on the host:
@@ -12,6 +12,9 @@
 #![no_std]
 
 pub mod boot;
+// Linux's vuxlink (the way back to the host); neither stage builds it
+#[cfg(feature = "link")]
+pub mod download;
 pub mod fat;
 pub mod fmt;
 pub mod header;

@@ -155,6 +155,12 @@ binaries land in the single shared `firmware/target/riscv32im-unknown-none-elf/`
   (`VUX9_VECTORS_UPDATE=1` regenerates them): the host test replays their host bytes into
   `upload_v2` and compares its lines, the pytest runs the sender against their device
   lines. Change both sides and the reference device together.
+- **Its way back exists twice too**: `fw_common::download` (feature `link`: Linux's vuxlink
+  sends with it; neither stage builds it, so the stages' binaries don't change) and
+  `vux_tool.linux_get`. `tests/download.rs` holds the device's bytes for each answer of the
+  host, `sim/emu/test_linux_link.py` runs the host's side on a Python model of the device,
+  and `test_linux.py`'s `test_vuxlink` runs the two together (linux.md, "vuxlink"). Change
+  the three together. `make test-fw-host` and `coverage-rust` build `fw_common` with `link`.
 - **`fw_common::fat` is tested on images from the real tools**: `tests/fat_images/` holds
   card images that mkfs.fat and mtools made and that `vux_tool.build_fat32_image` (the
   `mkfat` command) makes (stored sparse, with a `.files` list of what must read back),

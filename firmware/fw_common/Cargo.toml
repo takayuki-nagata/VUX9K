@@ -19,6 +19,9 @@ fat-full = ["fat-write"]
 # fat::check: a check of the volume that streams its FAT, and its few repairs (Linux's card
 # checker; neither stage uses it)
 fat-check = []
+# download: the way back of transfer v2, a file to the host block by block (Linux's vuxlink;
+# neither stage uses it)
+link = []
 
 [dependencies]
 
