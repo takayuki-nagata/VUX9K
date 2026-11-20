@@ -279,8 +279,8 @@ def linux(request) -> Booted:
 
 def command(linux: Booted, line: str, prompt: str = linux_checks.PROMPT) -> str:
     """One command typed at the shell; what it prints up to the next prompt (prompt: it shows
-    the working directory, so a cd changes it), its echo included. Measured from the first byte
-    sent."""
+    the working directory, so a cd changes it), from past the line's echo (the echo is not in
+    it: a check of the echo reads soc.uart_received()). Measured from the first byte sent."""
     soc = linux.soc
     start = len(soc.uart_received())
     meter = Meter(soc, MEASURED)

@@ -117,6 +117,9 @@ BASE_COMMANDS = {
     # may write
     "ls -ld /tmp; [ -w /tmp ] && echo tmp-ok": ("drwxrwxrwt", "tmp-ok"),
     "cat /proc/cpuinfo": ("rv32ima",),
+    # No trimming of a private mapping's block (the kernel fragment's
+    # CONFIG_NOMMU_INITIAL_TRIM_EXCESS=0; docs/agents/linux.md, "MicroPython"), read with a builtin
+    "read t </proc/sys/vm/nr_trim_pages; echo trim=$t": ("trim=0",),
     # The SD card (mmc_spi on spi-vux9k-sd) and its MBR's FAT32 partition, which init mounts
     # (linux_workspace/userland/init/)
     "cat /proc/partitions": ("mmcblk0", "mmcblk0p1"),

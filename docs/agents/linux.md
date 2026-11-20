@@ -966,9 +966,14 @@ each use** (package `vux9k-bbtools`, `linux_workspace/userland/bbtools/`), in
   the page cache first) took them, and the block didn't join again when MPY ended (a run of the
   board's script with the emulator stopped while it typed found none left by the sixth exec,
   `HEAP.PY`: `[4, 3, 2, 3, 3, 4, 5, 0, ...]`). **The kernel trims nothing**
-  (`CONFIG_NOMMU_INITIAL_TRIM_EXCESS=0` in the fragment, since 2026-11-20): a mapping keeps its
-  whole block, at most a block's last part unused (busybox ~24 KB of 256 KB), and the block
-  joins its buddy whole when the mapping goes. The launcher depends on it (below).
+  (`CONFIG_NOMMU_INITIAL_TRIM_EXCESS=0` in the fragment, since 2026-11-20;
+  `linux_checks.BASE_COMMANDS` reads `vm.nr_trim_pages`): a mapping keeps its whole block and
+  the block joins its buddy whole when the mapping goes. The launcher depends on it (below).
+  The price is the unused rest of each block while the mapping lives, up to just under half of
+  it: busybox's exec ~24 KB of 256 KB, MPY's 9 pages of 128, but a malloc that is a page past a
+  power of two (likely MPY's first heap area: 64 KB and malloc's header) holds a block twice its size.
+  After the boot the emulator still shows `6:4 7:1 8:1` through the second stage and `6:5 7:1
+  8:1` from `load_linux`, MemFree 3,044 and 3,068 kB (4ac3b64; 3,060 kB before).
 - **Once broken, an order-7 block mostly stays broken, and no reclaim brings it back.** Walks
   of `mem_map` on the emulator (2026-11-16) found an order-7 block free right after the boot;
   after a long session every pageblock not reserved (512 KB: `pageblock_order` is 7 here, so a
@@ -1007,9 +1012,10 @@ each use** (package `vux9k-bbtools`, `linux_workspace/userland/bbtools/`), in
     keeps the old one in `bprm->old_mm`) and then `setup_new_exec`, which `mmput`s the old mm
     (`exec_mm_put_old`; nommu's `__put_nommu_region` frees a `VM_MAPPED_COPY` region's pages,
     `free_page_series`) before `load_flat_file`'s `vm_mmap` of the text and data; the freed
-    order-6 half joins its free buddy into the order-7 block again. Only because the shell's block
-    was not trimmed: with `nr_trim_pages` 1 its tail (~6 pages) went back when busybox started,
-    something allocated in between kept one of them, and MPY's exec failed with the buddy free
+    order-6 half joins its free buddy into the order-7 block again. Only, it seems, with the shell's
+    block untrimmed: with `nr_trim_pages` 1 its tail (~6 pages) went back when busybox started,
+    and MPY's exec failed with the buddy free (presumably a page of that tail allocated in
+    between and still held; that page was not seen)
     (the emulator, 2026-11-20, `test_python_from_its_shells_block` through the second stage,
     after a change of the card's files moved the layout: `/proc/pagetypeinfo` after the
     launcher's look and after its drop showed the unmovable order-6 buddy free both times; with
