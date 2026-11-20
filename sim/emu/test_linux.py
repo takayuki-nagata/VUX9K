@@ -1070,8 +1070,9 @@ def test_vuxlink(linux, monkeypatch):
     """vux_tool's linux-put and linux-get with the card's vuxlink (docs/agents/linux.md,
     "vuxlink"), on the emulator's clock: files into the home and back, the same bytes (a block
     and a bit, exactly a block, one byte, none), one put over an existing file, none of the RX
-    FIFO's bytes dropped at linux-put's pacing, no PATH.part left, a file that isn't there
-    refused, and the console the shell's again after each (its echo). Before test_paste, whose
+    FIFO's bytes dropped at linux-put's pacing, a file that isn't there and a directory
+    refused, a transfer whose CRC doesn't match leaving no file and no PATH.part, and the
+    console the shell's again after each (its echo). Before test_paste, whose
     paste overruns the RX FIFO on purpose."""
     soc = linux.soc
     monkeypatch.setattr(vux_tool, "time", EmuClock(soc))
@@ -1100,9 +1101,17 @@ def test_vuxlink(linux, monkeypatch):
             LINK[f"{linux.how}: linux-get"] = f"{len(data)} B in {(soc.cycle - t) / CLK_HZ:.1f} s"
     with pytest.raises(vux_tool.LinkError, match="No such file"):
         vux_tool.linux_get(ser, "NOFILE.BIN")
+    # A directory refused before the transfer; a transfer whose CRC doesn't match leaves
+    # neither the file nor its .part
+    with pytest.raises(vux_tool.LinkError, match="not a file"):
+        vux_tool.linux_put(ser, b"abc", ".")
+    vux_tool._vuxlink_start(ser, "recv", "LINKE.BIN")
+    with pytest.raises(vux_tool.UploadError, match="CRC mismatch"):
+        vux_tool.send_upload_v2(ser, b"abc" * 200, crc_override=1, pace=(16, 0.012))
+    vux_tool._vuxlink_prompt(ser, 10.0)
     out = command(linux, "ls -a; echo link-echo")
     assert "echo link-echo" in out and "\nlink-echo" in out.replace("\r\n", "\n"), out
-    assert ".part" not in out and all(name in out for name in files), out
+    assert ".part" not in out and "LINKE.BIN" not in out and all(name in out for name in files), out
     command(linux, "rm " + " ".join(files))
 
 

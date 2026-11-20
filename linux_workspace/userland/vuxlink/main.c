@@ -115,11 +115,18 @@ void vux9k_err(const unsigned char *p, size_t len) {
 }
 
 // PATH.part opened for the file received (before the console goes raw, so that a path that
-// can't be written is said on the console as it is): 0, or -1
+// can't be written is said on the console as it is; an existing PATH.part is written over):
+// 0, or -1. A PATH that exists and is no file (a directory) is refused here, before the
+// transfer, rather than at its end
 int vux9k_open_recv(const char *p) {
     size_t len = strlen(p);
+    struct stat st;
     if (len >= sizeof path) {
         say(p, ": ", strerror(ENAMETOOLONG));
+        return -1;
+    }
+    if (stat(p, &st) == 0 && !S_ISREG(st.st_mode)) {
+        say(p, ": ", "not a file");
         return -1;
     }
     memcpy(path, p, len + 1);
@@ -159,7 +166,8 @@ int vux9k_block(const unsigned char *p, size_t len) {
 }
 
 // After the last block: the file kept (ok) or removed. Kept: PATH.part synced, PATH removed,
-// PATH.part renamed to it, and both on the card. Not a rename over PATH: vfat's rename over a
+// PATH.part renamed to it, and both on the card (should the removal or the rename fail, the
+// bytes received stay as PATH.part). Not a rename over PATH: vfat's rename over a
 // file writes its entry and removes the other in two writes, and a cut between them leaves
 // two names on one chain of clusters (fs/fat/namei_vfat.c, vfat_rename); this way a cut leaves
 // the old file, or the new one as PATH.part. 0, or -1

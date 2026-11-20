@@ -35,7 +35,8 @@ pub const USAGE: &[u8] = b"usage: vuxlink recv PATH | vuxlink send PATH\n";
 pub const MAX_LEN: u32 = 64 << 20;
 
 /// What a block of the way back and its line take in the console's buffer: written in one
-/// system call, so that a kernel message lands before or after it, not in its middle.
+/// system call. A kernel message can still land in its middle (printk writes the UART itself,
+/// between the tty's chunks): fw_common::download's CRC per block is for that.
 pub const OUT_BYTES: usize = BLOCK + 64;
 
 #[derive(Debug, PartialEq, Eq)]

@@ -1030,6 +1030,8 @@ LINUX_GET_RETRIES = 8
 # A block that came broken (a kernel line in it) is asked for again once the console has been
 # quiet this long: what came after it is then gone
 LINUX_GET_QUIET_S = 0.5
+# The longest the host waits to answer: vuxlink waits 5 s (fw_common::upload::BYTE_TIMEOUT_MS)
+LINUX_GET_ANSWER_S = 3.0
 VUXLINK = "vuxlink"
 # What the shell or vuxlink says when it doesn't start: its line ends the exchange
 _VUXLINK_FAILED = re.compile(r"^(vuxlink: |.*: not found$|usage: vuxlink)")
@@ -1061,7 +1063,9 @@ def linux_put(ser, data, remote, progress_cb=None, timeout=10.0, chunk=LINUX_PUT
     """At Linux's shell prompt: data into the board's file `remote` (relative to the shell's
     directory), with `vuxlink recv` and transfer v2, each block's bytes paced (chunk bytes,
     gap_ms apart). Returns vuxlink's [OK] line; raises LinuxShellError without a prompt,
-    LinkError when the transfer failed (the file is then as it was). An empty file is the
+    LinkError when the transfer failed: the file is then as it was (vuxlink refuses a path
+    that is a directory before the transfer), or, should the rename fail after the old file's
+    removal, the new one is PATH.part. An empty file is the
     shell's (transfer v2 takes 1 byte or more): `true >PATH`, which says nothing unless it
     fails."""
     if not data:
@@ -1073,7 +1077,8 @@ def linux_put(ser, data, remote, progress_cb=None, timeout=10.0, chunk=LINUX_PUT
         except TimeoutError as e:
             raise LinkError(f"linux-put {remote}: {e}") from None
         out = linux_without_kernel_lines(text)
-        out = LINUX_PROMPT.sub("", out[out.find(line) + len(line) :]).strip()
+        at = out.find(line)
+        out = LINUX_PROMPT.sub("", out[at + len(line) :] if at >= 0 else out).strip()
         if out:
             raise LinkError(f"linux-put {remote}: {out}")
         return f"[OK] 0 bytes CRC {0:08X}"
@@ -1104,18 +1109,21 @@ class _Bytes:
         return got
 
     def error(self):
-        """vuxlink's [ERR] line, once it is whole; None before."""
-        at = self.buf.find(b"[ERR] ")
-        end = self.buf.find(b"\n", at)
-        if at < 0 or end < 0:
+        """vuxlink's [ERR] line, once vuxlink has ended after it (the shell's prompt last);
+        None otherwise. A file's bytes can hold that text: alone, it means nothing."""
+        text = linux_without_kernel_lines(self.buf.decode("utf-8", errors="replace"))
+        if not LINUX_PROMPT.search(text):
             return None
-        return self.buf[at:end].decode("ascii", errors="replace").strip()
+        errs = re.findall(r"\[ERR\] [^\r\n]*", text)
+        return errs[-1].strip() if errs else None
 
 
 def _get_block(rx, index, n, timeout, quiet):
-    """Block index (n bytes) of `vuxlink send`: its bytes, or None when it came broken (a CRC
-    that doesn't match, a header that never came whole while the console went quiet). Raises
-    LinkError on vuxlink's [ERR] line or when nothing comes within timeout."""
+    """Block index (n bytes) of `vuxlink send`: its bytes, or None when it came broken: a CRC
+    that doesn't match, or a header a kernel line broke (a block's worth of bytes came without
+    it), once the console has been quiet for `quiet`. Without its header and those bytes it is
+    waited for (vuxlink may be reading the card). Raises LinkError on vuxlink's [ERR] line, or
+    when nothing comes within timeout."""
     head = b"[BLK:%d]\n" % index
     end = time.monotonic() + timeout
     last = time.monotonic()
@@ -1127,25 +1135,32 @@ def _get_block(rx, index, n, timeout, quiet):
             (crc,) = struct.unpack("<I", rx.buf[start + n : start + n + 4])
             rx.buf = rx.buf[start + n + 4 :]
             return data if binascii.crc32(data) & 0xFFFFFFFF == crc else None
-        err = rx.error()
-        if err:
-            raise LinkError(err)
         now = time.monotonic()
         if rx.more():
             last = now
-        elif rx.buf and now - last >= quiet:
-            return None
-        elif now >= end:
+            continue
+        if now - last >= quiet:
+            err = rx.error()
+            if err:
+                raise LinkError(err)
+            if at >= 0 or len(rx.buf) >= n + 4:
+                return None
+        if now >= end:
             raise LinkError(f"block {index}: nothing within {timeout} s (received {rx.buf[-200:]!r})")
 
 
-def _quiet(rx, quiet, timeout):
-    """Wait until the console has sent nothing for `quiet` seconds, dropping what came."""
-    end = time.monotonic() + timeout
+def _quiet(rx, quiet):
+    """Wait until the console has sent nothing for `quiet` seconds (at most LINUX_GET_ANSWER_S:
+    vuxlink waits 5 s for the answer), dropping what came. Raises LinkError when vuxlink ended
+    meanwhile with its [ERR] line."""
+    end = time.monotonic() + LINUX_GET_ANSWER_S
     last = time.monotonic()
     while time.monotonic() - last < quiet and time.monotonic() < end:
         if rx.more():
             last = time.monotonic()
+    err = rx.error()
+    if err:
+        raise LinkError(err)
     rx.buf = b""
 
 
@@ -1175,7 +1190,7 @@ def linux_get(ser, remote, progress_cb=None, timeout=10.0, quiet=LINUX_GET_QUIET
             block = _get_block(rx, i, n, timeout, quiet)
             if block is not None:
                 break
-            _quiet(rx, quiet, timeout)
+            _quiet(rx, quiet)
             ser.write(LINUX_GET_AGAIN)
             ser.flush()
         else:

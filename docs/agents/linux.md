@@ -416,13 +416,18 @@ prefix key: Ctrl+] then `p`, `g` or `t` (`q` quits, Ctrl+] twice sends one to th
   kernel line (sysmon's `drop_caches` printk) can land inside what vuxlink writes. Each block
   is one `write` (`OUT_BYTES`, `vuxlink::Console`), `[BLK:i]`, its bytes and their CRC-32; the
   host answers `A` or, for a block that came broken, waits for the console to go quiet
-  (`LINUX_GET_QUIET_S`) and answers `R`, at most `RETRIES` (8) times. The host's line reader
+  (`LINUX_GET_QUIET_S`, at most `LINUX_GET_ANSWER_S`, within vuxlink's 5 s) and answers `R`, at
+  most `RETRIES` (8) times. A block's bytes can hold any text, `[ERR] ` too: the host takes
+  vuxlink's `[ERR]` line only once vuxlink has ended (the shell's prompt after it), and gives up
+  on a block only after a quiet console with its header or a block's worth of bytes come (a
+  card read after sysmon dropped the page cache can be slow). The host's line reader
   for both ways takes kernel lines out of the protocol's lines (`vux_tool._KERNEL_LINE_BYTES`).
 - **A received file replaces the old one by removal and rename**, not by a rename over it
   (vfat's rename over an existing file is two writes, and a cut between them leaves both names
   on one chain of clusters, "Time"): `PATH.part` written and synced, `PATH` removed,
-  `PATH.part` renamed, `sync`. A cut leaves the old file, or the new one as `PATH.part`. A
-  transfer that fails removes `PATH.part`. An empty file is the shell's (`true >PATH`):
+  `PATH.part` renamed, `sync`. A cut leaves the old file, or the new one as `PATH.part` (as does
+  a removal or rename that fails). A transfer that fails removes `PATH.part`; a `PATH` that is a
+  directory is refused before the transfer; an existing `PATH.part` is written over. An empty file is the shell's (`true >PATH`):
   transfer v2 takes 1 byte or more.
 - Tests: `fw_common`'s `tests/download.rs` (the device's bytes for the host's answers),
   `make test-vuxlink-host` (vuxlink's glue: the console's writes, both ways on fake files),

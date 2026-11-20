@@ -39,8 +39,9 @@ class Board:
     {(where, n): bytes} put into the n-th output of that kind ("line", "head", "data") at its
     middle; missing: vuxlink isn't on the card."""
 
-    def __init__(self, files=None, splice=None, missing=False, bad_crc=False):
+    def __init__(self, files=None, splice=None, missing=False, bad_crc=False, drip=0):
         self.bad_crc = bad_crc
+        self.drip = drip  # read() hands out at most this many bytes (0: all it is asked for)
         self.files: dict[str, bytes] = dict(files or {})
         self.splice = dict(splice or {})
         self.missing = missing
@@ -171,6 +172,7 @@ class Board:
         return len(self.pending)
 
     def read(self, n=1):
+        n = min(n, self.drip) if self.drip else n
         out, self.pending = self.pending[:n], self.pending[n:]
         if not out:
             time.sleep(0.001)
@@ -253,6 +255,16 @@ def test_get_with_a_kernel_line(splice):
     assert vux_tool.linux_get(board, "f", quiet=QUIET) == DATA
     broken = sum(1 for kind, _ in splice if kind in ("data", "head"))
     assert len(board.sent) == 3 + broken
+
+
+def test_get_a_file_that_holds_err_lines():
+    """A file's bytes with vuxlink's own [ERR] text and a prompt in them (a program, a log of a
+    session), a few bytes at a time: they are a block's bytes, not vuxlink's error."""
+    data = DATA[:300] + b"\n[ERR] Answer timeout at block 0\n" + PROMPT + DATA[:900]
+    board = Board(files={"f": data}, drip=7)
+    assert vux_tool.linux_get(board, "f", quiet=QUIET) == data
+    board = Board(files={"f": data}, drip=7, splice={("data", 1): KERNEL})
+    assert vux_tool.linux_get(board, "f", quiet=QUIET) == data
 
 
 def test_get_failures():

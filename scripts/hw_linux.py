@@ -485,6 +485,8 @@ def set_clock(ser, times: dict[str, float], emulator: bool) -> list[str]:
 # vux_tool linux-put and linux-get's round trip (vuxlink): this many bytes into the home, back
 LINK_BYTES = 4096
 LINK_FILE = "LINKTEST.BIN"
+# After a failure: vuxlink's own wait (fw_common::upload::BYTE_TIMEOUT_MS), and a second
+LINK_GIVE_UP_S = 6.0
 
 
 def link(ser, times: dict[str, float]) -> list[str]:
@@ -502,6 +504,10 @@ def link(ser, times: dict[str, float]) -> list[str]:
         secs = time.monotonic() - t
         times[f"linux-get ({LINK_BYTES:,} B, {LINK_BYTES / secs:,.0f} B/s)"] = secs
     except (vux_tool.LinuxShellError, vux_tool.LinkError) as e:
+        # vuxlink may hold the console raw until its 5 s wait ends: then the file removed, so
+        # that the next steps start at the prompt and the card as it was
+        time.sleep(LINK_GIVE_UP_S)
+        run_command(ser, f"rm -f {LINK_FILE} {LINK_FILE}.part")
         return [f"vuxlink: {e}"]
     failures = [] if got == data else [f"linux-get: {len(got)} B back, not the {LINK_BYTES} B put"]
     run_command(ser, f"rm {LINK_FILE}")
