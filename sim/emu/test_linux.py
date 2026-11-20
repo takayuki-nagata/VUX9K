@@ -1414,8 +1414,12 @@ def test_home_creation():
 
 # The host's clock in test_clock: a fixed date (2026-11-19 12:00:00 UTC) plus the emulated time
 CLOCK_BASE = 1_763_553_600
-# The time zone settime is given there (JST: vfat's time_offset=540, TZ=UTC-9)
+# The time zone settime is given there (JST: vfat's time_offset=540, TZ=JST-9)
 CLOCK_OFFSET_MIN = 540
+CLOCK_ZONE = "JST"
+# The one given before the power cut, without a name: init names it by its offset
+CLOCK_UNNAMED_OFFSET_MIN = 330
+CLOCK_UNNAMED_TZ = "<+0530>-5:30"
 CLOCK_SLACK_S = linux_checks.CLOCK_SLACK_S
 
 
@@ -1435,6 +1439,15 @@ def board_time(linux: Booted) -> int:
     return when
 
 
+def board_zone(linux: Booted) -> str:
+    """The time zone's name the card's date shows (%Z: TZ's name, the board has no tzdata)."""
+    assert wait_large(linux), f"no free block of order {BUSYBOX_ORDER} for date's exec"
+    out = command(linux, linux_checks.ZONE_PROBE)
+    zone = linux_checks.parse_zone(out)
+    assert zone, out
+    return zone
+
+
 def host_time(soc: Soc) -> int:
     return int(HostClock(soc).time())
 
@@ -1452,23 +1465,24 @@ def fat_entry_time(image: bytes, name83: bytes) -> datetime.datetime:
 def test_clock(monkeypatch):
     """The clock kept on the card (docs/agents/linux.md, "Time"; three boots, load_linux). A
     card without VUX9K/LINUX/CLOCK: no line of it, the clock at 1970. vux_tool linux-time at
-    the prompt (the host's clock HostClock, JST): settime sets the clock and writes the file,
-    and says the offset applies from the next boot. A reboot (init saves the clock) and the
-    second stage's linux: init sets the clock from the file plus mtime's count since the save
-    (CLOCK_ADDED), mounts the card with time_offset, and the shell has TZ; a file written then
-    has the local time in its FAT entry. Last a power cut (a new SoC, mtime from 0) with that
-    card: the clock as init saved it at the reboot (CLOCK_AS_SAVED)."""
+    the prompt (the host's clock HostClock, JST): settime sets the clock and writes the file
+    with the zone's name, and says the offset applies from the next boot. A reboot (init saves
+    the clock) and the second stage's linux: init sets the clock from the file plus mtime's
+    count since the save (CLOCK_ADDED), mounts the card with time_offset, and the shell has TZ
+    with the name (date's %Z); a file written then has the local time in its FAT entry. Then
+    linux-time with an offset and no name, and a power cut (a new SoC, mtime from 0) with that
+    card: the clock as settime last wrote it (CLOCK_AS_SAVED), the zone named by its offset."""
     image, dtb = linux_files()
     linux = boot_direct(image, dtb, how="clock: none")
     assert linux_checks.CLOCK_FROM_CARD not in linux.boot, linux.boot[-1500:]
     assert board_time(linux) < 86400 * 365
     soc = linux.soc
     monkeypatch.setattr(vux_tool, "time", HostClock(soc))
-    out = vux_tool.linux_time(EmuSerial(soc, timeout=0.05), offset_min=CLOCK_OFFSET_MIN)
+    out = vux_tool.linux_time(EmuSerial(soc, timeout=0.05), offset_min=CLOCK_OFFSET_MIN, zone=CLOCK_ZONE)
     assert out.startswith(linux_checks.SETTIME_OFFSET_NOTE + str(CLOCK_OFFSET_MIN)), out
     assert abs(board_time(linux) - host_time(soc)) <= CLOCK_SLACK_S
     saved = command(linux, f"cat {linux_checks.CLOCK_FILE}").replace("\r\n", "\n")
-    m = re.search(rf"\n(\d+) {CLOCK_OFFSET_MIN} (\d+) *\n", saved)
+    m = re.search(rf"\n(\d+) {CLOCK_OFFSET_MIN} (\d+) {CLOCK_ZONE} *\n", saved)
     assert m and len(m.group(0)) == 1 + linux_checks.CLOCK_LEN, saved
     assert abs(int(m.group(1)) - host_time(soc)) <= CLOCK_SLACK_S + 5, saved
     assert "\nTZ=\n" in command(linux, "echo TZ=$TZ").replace("\r\n", "\n")
@@ -1483,13 +1497,27 @@ def test_clock(monkeypatch):
     added = re.search(re.escape(linux_checks.CLOCK_ADDED) + r"(\d+)", linux.boot)
     assert added and int(added.group(1)) > 0, linux.boot[-1500:]
     assert abs(board_time(linux) - host_time(soc)) <= CLOCK_SLACK_S
-    assert "\nTZ=UTC-9\n" in command(linux, "echo TZ=$TZ").replace("\r\n", "\n")
+    assert f"\nTZ={CLOCK_ZONE}-9\n" in command(linux, "echo TZ=$TZ").replace("\r\n", "\n")
+    assert board_zone(linux) == linux_checks.zone_name(CLOCK_OFFSET_MIN, CLOCK_ZONE)
+    # A name settime doesn't take (7 letters: uClibc would take the whole TZ as UTC; a digit):
+    # the usage, and the file as it was
+    before = command(linux, f"cat {linux_checks.CLOCK_FILE}")
+    for bad in ("ABCDEFG", "J5T"):
+        out = command(linux, f"settime {host_time(soc)} {CLOCK_OFFSET_MIN} {bad}")
+        assert "usage:" in out, out
+    assert command(linux, f"cat {linux_checks.CLOCK_FILE}") == before
     assert f",time_offset={CLOCK_OFFSET_MIN}," in command(linux, "cat /proc/mounts")
     command(linux, "echo t >/mnt/sd/VUX9K/TSTAMP.TXT; sync")
     written = host_time(soc)
     local = fat_entry_time(soc.sd_image(), b"TSTAMP  TXT")
     utc = local.replace(tzinfo=datetime.timezone(datetime.timedelta(minutes=CLOCK_OFFSET_MIN)))
     assert abs(utc.timestamp() - written) <= CLOCK_SLACK_S + 2, (local, written)
+    # An offset without a name (vux_tool's --offset): the file's line has none
+    out = vux_tool.linux_time(EmuSerial(soc, timeout=0.05), offset_min=CLOCK_UNNAMED_OFFSET_MIN)
+    assert out.startswith(linux_checks.SETTIME_OFFSET_NOTE + str(CLOCK_UNNAMED_OFFSET_MIN)), out
+    saved = command(linux, f"cat {linux_checks.CLOCK_FILE}").replace("\r\n", "\n")
+    m = re.search(rf"\n\d+ {CLOCK_UNNAMED_OFFSET_MIN} \d+ *\n", saved)
+    assert m and len(m.group(0)) == 1 + linux_checks.CLOCK_LEN, saved
     umount_card(linux)
     cut_at = host_time(soc)
 
@@ -1501,6 +1529,9 @@ def test_clock(monkeypatch):
     now = board_time(linux)
     since_start = linux.soc.cycle // CLK_HZ + 1
     assert saved_at - CLOCK_SLACK_S <= now <= cut_at + since_start, (saved_at, now, cut_at, since_start)
+    assert f"\nTZ={CLOCK_UNNAMED_TZ}\n" in command(linux, "echo TZ=$TZ").replace("\r\n", "\n")
+    assert f",time_offset={CLOCK_UNNAMED_OFFSET_MIN}," in command(linux, "cat /proc/mounts")
+    assert board_zone(linux) == linux_checks.zone_name(CLOCK_UNNAMED_OFFSET_MIN) == "+0530"
 
 
 def with_dirty_bit(image: bytes) -> bytes:

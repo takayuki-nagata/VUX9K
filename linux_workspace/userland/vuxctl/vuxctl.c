@@ -22,11 +22,12 @@
 //                                          with ARGs as root, as init starts it: its own
 //                                          session, stdin /dev/null, its output on the console
 //                                          (sysmon's reclaim writes drop_caches)
-//   settime EPOCH [OFFSET] (/usr/bin/settime) the clock set to EPOCH (seconds since 1970, UTC)
-//                                          and kept on the card with the time zone's OFFSET
-//                                          east of UTC in minutes (0 by default), which init
-//                                          applies from the next boot (../common/vuxclock.h;
-//                                          vux_tool linux-time types it)
+//   settime EPOCH [OFFSET [NAME]] (/usr/bin/settime) the clock set to EPOCH (seconds since
+//                                          1970, UTC) and kept on the card with the time
+//                                          zone's OFFSET east of UTC in minutes (0 by default)
+//                                          and NAME (3 to 6 letters, JST), which init applies
+//                                          from the next boot (../common/vuxclock.h; vux_tool
+//                                          linux-time types it)
 // Anything else prints the usage, status 2. No stdio: see memprobe. Nor libc's opendir/readdir
 // (with malloc behind them), execvp, setgroups or strerror: vuxctl is in the initramfs (RAM for
 // good) and copied whole at each exec. /proc is read with getdents64 and the PATH walked here.
@@ -67,7 +68,7 @@ static const char USAGE[] =
     "usage: vuxctl drop 1|2|3\n"
     "       vuxctl sysmon [off | SYSMON-ARGS...]\n"
     "       vuxctl reboot|halt|poweroff\n"
-    "       settime EPOCH [OFFSET-MINUTES]\n"
+    "       settime EPOCH [OFFSET-MINUTES [ZONE-NAME]]\n"
     "       root [COMMAND [ARGS...]]\n";
 
 static void put(int fd, const char *a, const char *b, const char *c) {
@@ -244,9 +245,9 @@ static int drop(char **argv) {
     return 0;
 }
 
-// The clock set, then kept on the card (CLOCK_FILE) with the offset; without the card only set.
-// A new offset is init's from the next boot: vfat takes it at the mount, the shell its TZ at
-// its start
+// The clock set, then kept on the card (CLOCK_FILE) with the offset and the zone's name; without
+// the card only set. A new offset or name is init's from the next boot: vfat takes the offset at
+// the mount, the shell its TZ at its start
 static int settime(char **argv) {
     struct vux_clock c, old;
     int64_t offset = 0;
@@ -254,11 +255,19 @@ static int settime(char **argv) {
     if (!p || vux_parse_int(&p, &c.epoch) || *p || c.epoch < 0) {
         return usage();
     }
+    c.name[0] = 0;
     if (argv[1]) {
         p = argv[1];
-        if (argv[2] || vux_parse_int(&p, &offset) || *p || offset < OFFSET_MIN_LOWEST ||
+        if (vux_parse_int(&p, &offset) || *p || offset < OFFSET_MIN_LOWEST ||
             offset > OFFSET_MIN_HIGHEST) {
             return usage();
+        }
+        if (argv[2]) {
+            int n = vux_zone_name_len(argv[2]);
+            if (argv[3] || !n || argv[2][n]) {
+                return usage();
+            }
+            memcpy(c.name, argv[2], (size_t)n + 1);
         }
     }
     c.offset_min = (int32_t)offset;
@@ -274,7 +283,7 @@ static int settime(char **argv) {
         }
         return fail(CLOCK_FILE);
     }
-    if (!had || old.offset_min != c.offset_min) {
+    if (!had || old.offset_min != c.offset_min || strcmp(old.name, c.name)) {
         put(1, "settime: time zone offset ", argv[1] ? argv[1] : "0",
             " minutes from the next boot\n");
     }

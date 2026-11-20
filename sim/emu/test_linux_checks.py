@@ -529,6 +529,11 @@ def test_clock_is_init_vuxctl_and_vux_tool():
     assert f'say("{linux_checks.CLOCK_ADDED.removeprefix("init: ")}", num)' in init
     assert f'say("{linux_checks.CLOCK_AS_SAVED.removeprefix("init: ")}", 0)' in init
     assert f'"{linux_checks.SETTIME_OFFSET_NOTE}"' in vuxctl
+    # The zone names settime and init take are the ones vux_tool sends
+    zmin = re.search(r"#define ZONE_NAME_MIN (\d+)\n", header)
+    zmax = re.search(r"#define ZONE_NAME_MAX (\d+)\n", header)
+    assert zmin and zmax, "vuxclock.h: ZONE_NAME_MIN/MAX"
+    assert vux_tool.LINUX_ZONE_NAME.pattern == f"[A-Za-z]{{{zmin.group(1)},{zmax.group(1)}}}"
     assert vux_tool.LINUX_KERNEL_LINE.pattern == linux_checks.KERNEL_LINE.pattern
     for prompt in (linux_checks.PROMPT, linux_checks.PROMPT_AT_ROOT, linux_checks.ROOT_PROMPT):
         assert vux_tool.LINUX_PROMPT.search("out\r\n" + prompt), prompt

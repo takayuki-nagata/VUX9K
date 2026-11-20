@@ -100,9 +100,9 @@
 // card's I/O would otherwise keep it from the umount)
 #define KILL_WAIT_MS 2000
 
-// The shell's TZ, from the card's CLOCK_FILE ("TZ=UTC-5:30" for 330 minutes east of UTC: POSIX
-// names the offset west); empty without one
-static char tz_env[16];
+// The shell's TZ, from the card's CLOCK_FILE ("TZ=IST-5:30" for 330 minutes east of UTC named
+// IST: POSIX names the offset west); empty without one. The longest, "TZ=<+0530>-5:30", 16 bytes
+static char tz_env[24];
 
 static volatile sig_atomic_t stop_signal;
 static volatile sig_atomic_t alarm_rang;
@@ -302,13 +302,33 @@ static int mount_card(void) {
     return 1;
 }
 
-// "TZ=UTC-H[:MM]" for offset_min east of UTC into tz_env
-static void set_tz(int32_t offset_min) {
+// "TZ=NAME-H[:MM]" for offset_min east of UTC into tz_env. NAME is the time zone's from the
+// card (date's %Z); without one, the offset's as tzdata names a zone without an abbreviation
+// ("<+09>", "<-0330>": uClibc's tzset takes the quoted form), or UTC for 0
+static void set_tz(int32_t offset_min, const char *name) {
     char *e = tz_env;
-    memcpy(e, "TZ=UTC", 6);
-    e += 6;
-    *e++ = offset_min > 0 ? '-' : '+';
     int32_t m = offset_min < 0 ? -offset_min : offset_min;
+    memcpy(e, "TZ=", 3);
+    e += 3;
+    if (name[0]) {
+        size_t n = strlen(name);
+        memcpy(e, name, n);
+        e += n;
+    } else if (!offset_min) {
+        memcpy(e, "UTC", 3);
+        e += 3;
+    } else {
+        *e++ = '<';
+        *e++ = offset_min > 0 ? '+' : '-';
+        *e++ = (char)('0' + m / 600);
+        *e++ = (char)('0' + m / 60 % 10);
+        if (m % 60) {
+            *e++ = (char)('0' + m % 60 / 10);
+            *e++ = (char)('0' + m % 10);
+        }
+        *e++ = '>';
+    }
+    *e++ = offset_min > 0 ? '-' : '+';
     e = vux_put_int(e, m / 60);
     if (m % 60) {
         *e++ = ':';
@@ -352,7 +372,7 @@ static int restore_clock(void) {
     } else {
         say("clock from the card, as last saved", 0);
     }
-    set_tz(c.offset_min);
+    set_tz(c.offset_min, c.name);
     if (!c.offset_min) {
         return 1;
     }

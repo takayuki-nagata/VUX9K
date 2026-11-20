@@ -343,13 +343,17 @@ shell (a daemon) is started, and restarted, by init; what it does stays out of p
 The SoC has no real-time clock, so Linux's clock starts at 1970 at every boot. The card keeps
 the time instead (`linux_workspace/userland/common/vuxclock.h`, shared by init and vuxctl,
 whose packages put that directory on the include path): `VUX9K/LINUX/CLOCK`, one line `EPOCH
-OFFSET MTIME` (seconds since 1970 UTC, the time zone's offset east of UTC in minutes, the
-CLINT's mtime at EPOCH; `linux_checks.CLOCK_FILE`).
-- **settime** (vuxctl's name, `/usr/bin/settime`): `settime EPOCH [OFFSET]` sets the clock and
-  writes the file (`fsync`), and says `settime: time zone offset N minutes from the next boot`
-  when the offset is new (`linux_checks.SETTIME_OFFSET_NOTE`). Without the card it only sets the
-  clock. `vux_tool.py linux-time` types it at the shell's prompt with the host's clock and
-  offset (`vux_tool.linux_time`: Ctrl+U and an empty line first, and nothing more typed unless a
+OFFSET MTIME [NAME]` (seconds since 1970 UTC, the time zone's offset east of UTC in minutes, the
+CLINT's mtime at EPOCH, the zone's name; `linux_checks.CLOCK_FILE`).
+- **settime** (vuxctl's name, `/usr/bin/settime`): `settime EPOCH [OFFSET [NAME]]` sets the
+  clock and writes the file (`fsync`), and says `settime: time zone offset N minutes from the
+  next boot` when the offset or the name is new (`linux_checks.SETTIME_OFFSET_NOTE`). Without
+  the card it only sets the clock. NAME is 3 to 6 ASCII letters (`ZONE_NAME_MIN`/`MAX`, the
+  name POSIX's TZ takes unquoted, up to uClibc's `TZNAME_MAX`: a longer one makes uClibc take
+  the whole TZ as UTC; `vux_tool.LINUX_ZONE_NAME` is the same). `vux_tool.py linux-time` types
+  it at the shell's prompt with the host's clock, offset and abbreviation (`host_zone_name`:
+  `tm_zone`, none when settime wouldn't take it, Windows' long names, tzdata's `+03`; with
+  `--offset` only a `--zone` given) (`vux_tool.linux_time`: Ctrl+U and an empty line first, and nothing more typed unless a
   prompt answers, `LINUX_PROMPT`: in vi's insert mode those two bytes are a new line; the line in 8-byte chunks, each after the echo of the ones
   before: `linux_send_line`, which `hw_linux.send_line` is).
 - **A write goes over the file in place**, always `CLOCK_LEN` bytes (the line padded with
@@ -377,7 +381,12 @@ CLINT's mtime at EPOCH; `linux_checks.CLOCK_FILE`).
   drops its page cache (`blkdev_flush_mapping` in `block/bdev.c`), and the directory and FAT
   sectors read so far came from the card again: +7 s from `[LINUX]` to the prompt on the board
   (36.9 s against 29.9 s with offset 0, 2026-11-20). The login
-  shell gets `TZ=UTC-H[:MM]` (POSIX names the offset west). A card without the file (no
+  shell gets `TZ=NAME-H[:MM]` (POSIX names the offset west), NAME the file's or, without one,
+  the offset's as tzdata names a zone without an abbreviation (`<+0530>-5:30`; uClibc's tzset
+  takes the quoted form) or `UTC` for 0. **The board has no tzdata**: TZ's POSIX string is
+  the whole zone, and date's `%Z` is its name. It once was `UTC-9` for JST, local time
+  right but shown as `UTC` (2026-11-21). A fixed offset: no daylight-saving rules, linux-time
+  again after the host's switch. A card without the file (no
   settime yet) keeps 1970 and the plain mount. At a reboot, halt or poweroff init writes the
   file again, after the processes are gone and before the umount (`save_clock`), only where
   it exists. Nothing writes it periodically: a power cut loses the time since the last save
@@ -385,8 +394,9 @@ CLINT's mtime at EPOCH; `linux_checks.CLOCK_FILE`).
 - `date` is bbsort's (the card; ~20 KB of strftime, mktime and the TZ rules took bbfiles past
   order 5): no applet that reads the clock is in the initramfs' busybox.
   `test_linux.py`'s `test_clock` boots a card without the file, runs linux-time (a host clock
-  in emulated time), reboots (the clock + N, `TZ`, `time_offset`, a file's FAT time in local
-  time) and boots the card on a new SoC (as last saved); `hw_linux.py` runs linux-time after
+  in emulated time, JST), reboots (the clock + N, `TZ`, `%Z`, `time_offset`, a file's FAT time
+  in local time), runs linux-time with an offset and no name, and boots the card on a new SoC
+  (as last saved, the zone named `+0530`); `hw_linux.py` runs linux-time after
   the boot and reads the clock again after its reboot (`[CLOCK]` lines; on the emulator's CLI
   only printed, its time isn't the host's).
 

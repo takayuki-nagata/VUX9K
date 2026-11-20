@@ -405,13 +405,14 @@ without it (`--paste-gap-ms 0`, or a terminal program sending at full speed) a p
 than a few lines loses bytes. The shell keeps a history (up and down arrows, the last 32 lines,
 saved in `~/.hush_history`), and `vuxhelp` prints a page on all this (`help` lists the shell's builtins). `/tmp` and `/run` are RAM.
 The SoC has no real-time clock: Linux's clock starts at 1970 until `vux_tool.py linux-time`
-sets it from the host (`settime EPOCH [OFFSET-MINUTES]` at the shell does the same). The card
+sets it from the host (`settime EPOCH [OFFSET-MINUTES [ZONE-NAME]]` at the shell does the same). The card
 keeps it in `\VUX9K\LINUX\CLOCK`: Linux saves the clock there at `reboot`, `halt` and
 `poweroff` and sets it from there at boot, adding the time since the save across a `reboot`
 (the SoC's timer keeps counting through the soft reset); after a power cut or a bitstream load
 it starts at the time last saved. The offset east of UTC that `settime` keeps is the shell's
 `TZ` and the card's FAT time stamps' zone (vfat's `time_offset`), so a PC shows the files'
-times right. The card is mounted with `utf8`: long names a PC wrote in other scripts read as
+times right; the host's abbreviation (JST) is the zone's name `date` shows, or the offset
+(`+0530`) when the host has none of 3 to 6 letters. Linux takes both from the next boot. The card is mounted with `utf8`: long names a PC wrote in other scripts read as
 UTF-8. `vux_tool.py linux-put` and `linux-get` (or the monitor's Ctrl+] p and g) move a file
 between the host and the board while the shell runs: they type `vuxlink recv PATH` or
 `vuxlink send PATH` at its prompt, which holds the console for the transfer.

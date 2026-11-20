@@ -84,6 +84,9 @@ CLOCK_AS_SAVED = CLOCK_FROM_CARD + "as last saved"
 SETTIME_OFFSET_NOTE = "settime: time zone offset "
 # The board's clock in UTC by the card's date (bbfiles), and its time read from the output
 DATE_PROBE = "date -u '+T=%Y-%m-%d %H:%M:%S'"
+# The time zone's name date shows (%Z: TZ's name, init's from the card's CLOCK; the board has no
+# tzdata), and its name read from the output (parse_zone)
+ZONE_PROBE = "date '+Z=%Z'"
 # How far the board's clock may be from the host's after linux-time (its line takes a few polls
 # of the console to arrive)
 CLOCK_SLACK_S = 3
@@ -563,6 +566,24 @@ def parse_date(out: str) -> int | None:
         return None
     y, mo, d, h, mi, sec = (int(g) for g in m.groups())
     return calendar.timegm((y, mo, d, h, mi, sec, 0, 0, 0))
+
+
+def parse_zone(out: str) -> str | None:
+    """ZONE_PROBE's name in out, or None."""
+    m = re.search(r"\nZ=(\S+)\n", out.replace("\r\n", "\n"))
+    return m.group(1) if m else None
+
+
+def zone_name(offset_min: int, name: str | None = None) -> str:
+    """The zone's name date shows after a boot with the card's CLOCK at offset_min (east of
+    UTC) and name (init.c's set_tz): the name, else the offset's as tzdata names a zone without
+    an abbreviation (+09, -0330), UTC for 0."""
+    if name:
+        return name
+    if not offset_min:
+        return "UTC"
+    h, m = divmod(abs(offset_min), 60)
+    return ("+" if offset_min > 0 else "-") + f"{h:02d}" + (f"{m:02d}" if m else "")
 
 
 def without_kernel_lines(text: str) -> str:

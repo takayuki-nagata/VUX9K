@@ -284,6 +284,31 @@ def test_linux_script_reports_what_the_board_got_wrong(monkeypatch):
     assert hw_linux.banner(b"no banner here") is None
 
 
+def test_linux_script_checks_the_zone(monkeypatch):
+    """hw_linux.check_zone: date's zone after the reboot against the host's abbreviation, or
+    the offset's name (linux_checks.zone_name, init's set_tz) when settime doesn't take it."""
+    import hw_linux
+    import linux_checks
+
+    def check(shown: str | None, host_name: str | None, offset_min: int) -> list[str]:
+        def run_command(ser, cmd, timeout=0.0):
+            assert cmd == linux_checks.ZONE_PROBE
+            return f"\r\nZ={shown}\r\n" if shown else "\r\n"
+
+        monkeypatch.setattr(hw_linux, "run_command", run_command)
+        monkeypatch.setattr(hw_linux.vux_tool, "host_zone_name", lambda t=None: host_name)
+        monkeypatch.setattr(hw_linux.vux_tool, "host_utc_offset_min", lambda t=None: offset_min)
+        return hw_linux.check_zone(None)
+
+    assert check("JST", "JST", 540) == []
+    assert check("UTC", "JST", 540)  # the bug: JST's time named UTC
+    assert check("+0530", None, 330) == []
+    assert check("-0330", None, -210) == []
+    assert check("+09", None, 540) == []
+    assert check("UTC", None, 0) == []
+    assert check(None, "JST", 540)
+
+
 def test_linux_script_waits_the_guests_seconds(monkeypatch):
     """hw_linux.wait_large waits RECLAIM_WAIT_S of the guest's uptime for a free block, not of
     the host's clock, which runs ahead of it while the emulator is stopped (here the guest gets

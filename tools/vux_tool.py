@@ -983,24 +983,43 @@ def linux_prompt(ser, timeout=3.0):
         raise LinuxShellError(f"no Linux shell prompt on the console ({e})") from None
 
 
+# A time zone's name settime takes (vuxclock.h's ZONE_NAME_MIN/MAX: POSIX TZ's unquoted name, up
+# to uClibc's TZNAME_MAX)
+LINUX_ZONE_NAME = re.compile(r"[A-Za-z]{3,6}")
+
+
 def host_utc_offset_min(t=None):
     """The host's time zone's offset east of UTC at t (now by default), in minutes."""
     return (time.localtime(t).tm_gmtoff or 0) // 60
 
 
-def linux_time(ser, offset_min=None, timeout=10.0):
+def host_zone_name(t=None):
+    """The host's time zone's abbreviation at t (now by default), JST, when settime takes it
+    (LINUX_ZONE_NAME); None for one it doesn't (Windows' "Tokyo Standard Time", tzdata's
+    "+03" for a zone without an abbreviation): the board then names the zone by its offset."""
+    name = time.localtime(t).tm_zone
+    return name if name and LINUX_ZONE_NAME.fullmatch(name) else None
+
+
+def linux_time(ser, offset_min=None, zone=None, timeout=10.0):
     """At Linux's shell prompt: the board's clock set to the host's, with `settime EPOCH
-    OFFSET` (vuxctl: the clock, and the card's VUX9K/LINUX/CLOCK, from which init sets it at
-    each boot; the offset, minutes east of UTC, the host's by default, is vfat's time_offset
-    and the shell's TZ from the next boot). Returns settime's output (empty, or its note that
-    the time zone changes at the next boot); raises LinuxShellError without a prompt, or when
-    settime fails."""
+    OFFSET [ZONE]` (vuxctl: the clock, and the card's VUX9K/LINUX/CLOCK, from which init sets
+    it at each boot; the offset, minutes east of UTC, is vfat's time_offset and with the zone's
+    name the shell's TZ from the next boot, TZ=JST-9). Without offset_min, the host's offset
+    and abbreviation (host_zone_name; a zone given goes with it); with one, only the zone given
+    (none: the board names the zone by its offset). Returns settime's output (empty, or its
+    note that the time zone changes at the next boot); raises LinuxShellError without a
+    prompt, or when settime fails, ValueError for a zone settime doesn't take."""
+    if zone is not None and not LINUX_ZONE_NAME.fullmatch(zone):
+        raise ValueError(f"time zone name {zone!r}: 3 to 6 letters")
     linux_prompt(ser)
     # The second the line reaches the shell: it takes a few polls of the console's 10 ms
     epoch = int(time.time() + 0.5)
     if offset_min is None:
         offset_min = host_utc_offset_min(epoch)
-    line = f"settime {epoch} {offset_min}"
+        if zone is None:
+            zone = host_zone_name(epoch)
+    line = f"settime {epoch} {offset_min}" + (f" {zone}" if zone else "")
     try:
         text = linux_send_line(ser, line)
         text = linux_read_until(ser, LINUX_PROMPT, timeout, text)
@@ -1505,9 +1524,9 @@ def cmd_linux(args):
 def cmd_linux_time(args):
     ser = open_port(args.port, baudrate=args.baud)
     try:
-        out = linux_time(ser, offset_min=args.offset)
+        out = linux_time(ser, offset_min=args.offset, zone=args.zone)
         print(out or "clock set")
-    except LinuxShellError as e:
+    except (LinuxShellError, ValueError) as e:
         sys.exit(str(e))
     finally:
         ser.close()
@@ -1646,6 +1665,11 @@ def main():
         "--offset",
         type=int,
         help="time zone offset east of UTC in minutes (default: the host's; applied from the next boot)",
+    )
+    sub_ltime.add_argument(
+        "--zone",
+        help="time zone name, 3 to 6 letters (default: the host's abbreviation with the host's offset, "
+        "none with --offset: the board names the zone by its offset, <+09>)",
     )
 
     sub_lput = subparsers.add_parser(

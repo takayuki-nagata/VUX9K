@@ -469,6 +469,17 @@ def check_clock(ser, when: str, emulator: bool) -> list[str]:
     return []
 
 
+def check_zone(ser) -> list[str]:
+    """The zone's name date shows from the boot after linux-time (TZ's, from the card's
+    CLOCK): the host's abbreviation, or the offset's (<+0530>) when settime doesn't take it.
+    A [CLOCK] line with it; a failure when it isn't that."""
+    epoch = time.time()
+    name = linux_checks.zone_name(vux_tool.host_utc_offset_min(epoch), vux_tool.host_zone_name(epoch))
+    shown = linux_checks.parse_zone(run_command(ser, linux_checks.ZONE_PROBE) or "")
+    print(f"[CLOCK] after reboot: the zone {shown!r}, the host's {name!r}")
+    return [] if shown == name else [f"after reboot: date's zone {shown!r}, not {name!r}"]
+
+
 def set_clock(ser, times: dict[str, float], emulator: bool) -> list[str]:
     """vux_tool linux-time at the shell's prompt (settime with the host's clock and offset; the
     card's VUX9K/LINUX/CLOCK keeps it), then the clock read back. Returns the failures."""
@@ -551,6 +562,7 @@ def reboot(ser, image: bytes, times: dict[str, float], emulator: bool = False) -
     if linux_checks.CLOCK_ADDED not in console:
         failures.append(f"the boot after reboot: no {linux_checks.CLOCK_ADDED!r}")
     failures += check_clock(ser, "after reboot", emulator)
+    failures += check_zone(ser)
     return failures
 
 
