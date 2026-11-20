@@ -20,9 +20,15 @@ ROOT = Path(__file__).resolve().parents[2]
 # Python the repo's ruff/mypy configuration covers (pyproject.toml)
 PY_DIRS = ("sim/", "tools/", "scripts/", ".claude/hooks/")
 # Rust crates `make check`/`emu-test` format, by directory
-# The Rust crates: the firmware workspace, the emulator's, and sysmon and fatcheck (staticlibs in
-# the Linux userland, docs/agents/linux.md)
-CARGO_DIRS = ("firmware/", "emu/", "linux_workspace/userland/sysmon/", "linux_workspace/userland/fatcheck/")
+# The Rust crates: the firmware workspace, the emulator's, and sysmon, fatcheck and vuxlink
+# (staticlibs in the Linux userland, docs/agents/linux.md)
+CARGO_DIRS = (
+    "firmware/",
+    "emu/",
+    "linux_workspace/userland/sysmon/",
+    "linux_workspace/userland/fatcheck/",
+    "linux_workspace/userland/vuxlink/",
+)
 MAX_LINES = 40
 
 

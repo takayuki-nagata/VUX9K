@@ -1,0 +1,8 @@
+config BR2_PACKAGE_VUX9K_VUXLINK
+	bool "vux9k-vuxlink"
+	help
+	  A file between Linux and the host over the console
+	  (linux_workspace/userland/vuxlink/): vuxlink recv PATH and
+	  vuxlink send PATH, which vux_tool.py's linux-put and
+	  linux-get type at the shell's prompt. fw_common's transfers
+	  in Rust, no_std, with a small C main.

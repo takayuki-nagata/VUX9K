@@ -103,10 +103,10 @@ def plan(paths: list[str]) -> tuple[list[tuple[str, list[str], Path]], list[tupl
         checks.append((f"cargo check (firmware/{crate})", cmd, ROOT / "firmware" / crate))
     if "emu/" in rust:
         checks.append(("cargo check (emu)", ["cargo", "check", "--quiet", "--workspace"], ROOT / "emu"))
-    for crate in ("sysmon", "fatcheck"):
+    for crate in ("sysmon", "fatcheck", "vuxlink"):
         if f"linux_workspace/userland/{crate}/" in rust:
             # Its target's: on the host a no_std staticlib has no panic runtime
-            # (test-sysmon-host and test-fatcheck-host build the tests)
+            # (test-sysmon-host, test-fatcheck-host and test-vuxlink-host build the tests)
             cmd = ["cargo", "check", "--quiet", "--target", "riscv32im-unknown-none-elf"]
             checks.append((f"cargo check ({crate})", cmd, ROOT / "linux_workspace/userland" / crate))
     if paths:

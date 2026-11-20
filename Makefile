@@ -39,7 +39,7 @@ HACK_BUILD_DIR := $(BUILD_DIR)/hack
 ZEPHYR_BUILD_DIR ?= $(BUILD_DIR)/zephyr
 SYNTH_DIR := $(BUILD_DIR)/synth
 
-.PHONY: all hello apps micropython-src linux-src linux-rootfs linux linux-dist test-linux-emu test-sysmon-host test-fatcheck-host prev-release build-micropython sim-stage2 sim-zephyr-demo-gls sim-hw-suite-emu lint-rtl check-rtl-syntax coverage-fcov mutation act4-elfs test-act4 test-act4-gls test-act4-emu test-isa-waits emu emu-py emu-test emu-bench test-isa-emu test-emu test-fw-host test-fat firmware-size coverage-fw coverage-rust coverage-rust-tool sim-lockstep sim-lockstep-slow veryl check check-paths fmt test test-ci test-hw test-hw-dist test-hw-irq-echo test-hw-irq-echo-dist test-hw-linux test-hw-linux-dist test-hw-upgrade dist check-dist test-hardware build synth-top pnr bitstream build-hw prog-sram prog-flash clean venv setup firmware hwtest hw-smoke sim-unit sim-psram-contract sim-psram-icarus sim-unit-random sim-boot sim-soc sim test-isa test-isa-gls zephyr-bc-lib build-zephyr build-zephyr-demo build-zephyr-irq-echo sim-zephyr-repl sim-zephyr-demo-rtl sim-zephyr-irq-echo-rtl sim-zephyr submodule-sync install-hack-tools build-hack sim-hack-emu sim-hack-pytest sim-hack-rtl sim-hack sim-hw-flow sim-gls-hw-flow sim-soc-fast sim-soc-fast-icarus sim-soc-gls-fast sim-gls-unit sim-gls sim-soc-mmio sim-sd-quirks sim-hw-flow-icarus test-slow test-sim sta coverage eqy timing FORCE
+.PHONY: all hello apps micropython-src linux-src linux-rootfs linux linux-dist test-linux-emu test-sysmon-host test-fatcheck-host test-vuxlink-host prev-release build-micropython sim-stage2 sim-zephyr-demo-gls sim-hw-suite-emu lint-rtl check-rtl-syntax coverage-fcov mutation act4-elfs test-act4 test-act4-gls test-act4-emu test-isa-waits emu emu-py emu-test emu-bench test-isa-emu test-emu test-fw-host test-fat firmware-size coverage-fw coverage-rust coverage-rust-tool sim-lockstep sim-lockstep-slow veryl check check-paths fmt test test-ci test-hw test-hw-dist test-hw-irq-echo test-hw-irq-echo-dist test-hw-linux test-hw-linux-dist test-hw-upgrade dist check-dist test-hardware build synth-top pnr bitstream build-hw prog-sram prog-flash clean venv setup firmware hwtest hw-smoke sim-unit sim-psram-contract sim-psram-icarus sim-unit-random sim-boot sim-soc sim test-isa test-isa-gls zephyr-bc-lib build-zephyr build-zephyr-demo build-zephyr-irq-echo sim-zephyr-repl sim-zephyr-demo-rtl sim-zephyr-irq-echo-rtl sim-zephyr submodule-sync install-hack-tools build-hack sim-hack-emu sim-hack-pytest sim-hack-rtl sim-hack sim-hw-flow sim-gls-hw-flow sim-soc-fast sim-soc-fast-icarus sim-soc-gls-fast sim-gls-unit sim-gls sim-soc-mmio sim-sd-quirks sim-hw-flow-icarus test-slow test-sim sta coverage eqy timing FORCE
 
 all: test-ci
 
@@ -71,6 +71,7 @@ check: check-paths
 	cd firmware && $(CARGO) fmt --check
 	cd linux_workspace/userland/sysmon && $(CARGO) fmt --check
 	cd linux_workspace/userland/fatcheck && $(CARGO) fmt --check
+	cd linux_workspace/userland/vuxlink && $(CARGO) fmt --check
 
 fmt:
 	$(VERYL) fmt
@@ -234,7 +235,7 @@ HOST_TARGET ?= $(shell rustc -vV | sed -n 's/^host: //p')
 # alone, which the second stage's install without the file manager uses, and with fat-check alone,
 # Linux's card checker's; the plain build, the first stage's, is built too)
 test-fw-host:
-	cd firmware && $(CARGO) test -p fw_common --target $(HOST_TARGET) --features fat-full,fat-check
+	cd firmware && $(CARGO) test -p fw_common --target $(HOST_TARGET) --features fat-full,fat-check,link
 	cd firmware && $(CARGO) test -p fw_common --target $(HOST_TARGET) --features fat-write
 	cd firmware && $(CARGO) test -p fw_common --target $(HOST_TARGET) --features fat-check
 	cd firmware && $(CARGO) build -p fw_common --target $(HOST_TARGET)
@@ -277,7 +278,7 @@ coverage-rust: coverage-rust-tool firmware hwtest build-hack build-zephyr build-
 		$(CARGO) llvm-cov report --release --json --summary-only --output-path $(RUST_COV_REPORT)/emu.json && \
 		$(CARGO) llvm-cov report --release --lcov --output-path $(RUST_COV_REPORT)/emu.info
 	cd firmware && export CARGO_TARGET_DIR=$(CURDIR)/$(RUST_COV_DIR)/fw-target $(RUST_COV_FW_ENV) && \
-		$(CARGO) llvm-cov test -p fw_common --target $(HOST_TARGET) --features fat-full,fat-check \
+		$(CARGO) llvm-cov test -p fw_common --target $(HOST_TARGET) --features fat-full,fat-check,link \
 			--json --summary-only --output-path $(RUST_COV_REPORT)/fw_common.json && \
 		$(CARGO) llvm-cov report -p fw_common --target $(HOST_TARGET) --lcov --output-path $(RUST_COV_REPORT)/fw_common.info
 	$(PYTHON) scripts/coverage_rust.py $(RUST_COV_REPORT)/emu.json $(RUST_COV_REPORT)/fw_common.json \
@@ -432,7 +433,7 @@ LINUX_ROOTFS = $(BUILDROOT_OUT)/images/rootfs.cpio
 # linux_workspace/userland/ on every run: buildroot keeps a package it has built, and those
 # sources are outside CI's cache key for build/buildroot (docs/agents/linux.md, "Userland packages")
 VUX9K_BR_PACKAGES = vux9k-bbtools vux9k-fatcheck vux9k-init vux9k-memprobe vux9k-micropython vux9k-scripts vux9k-sysmon \
-	vux9k-vuxctl
+	vux9k-vuxctl vux9k-vuxlink
 # The version board/post-build.sh writes into /etc/os-release and the motd: the same
 # `git describe` as make linux-dist's MANIFEST.json (git_describe). post-build runs on every
 # build, so the initramfs follows each commit (and the Image is linked again)
@@ -624,7 +625,7 @@ test-isa-emu: emu-py
 # skips without make linux's Image), from load_linux and through both stages from a card: not
 # in test-sim (make linux builds buildroot), CI's linux job runs it; also scripts/hw_linux.py,
 # the board's test, against the emulator's CLI (emu-py builds it) with make linux-dist's tree
-test-linux-emu: emu-py firmware linux-dist test-sysmon-host test-fatcheck-host
+test-linux-emu: emu-py firmware linux-dist test-sysmon-host test-fatcheck-host test-vuxlink-host
 	VUX9K_LINUX_TEST=1 VUX9K_REQUIRE_FAT_TOOLS=1 $(PYTHON) -m pytest -s sim/emu/test_linux.py
 
 # sysmon's logic (linux_workspace/userland/sysmon/src/: its parsers, the bar, the loop on a fake
@@ -637,6 +638,12 @@ test-sysmon-host:
 # the host; test-linux-emu runs it, as CI's linux job does
 test-fatcheck-host:
 	cd linux_workspace/userland/fatcheck && $(CARGO) test --lib --target $(HOST_TARGET)
+
+# vuxlink's glue (linux_workspace/userland/vuxlink/src/: its arguments, the console's writes,
+# both transfers on fake files; the transfers themselves are fw_common's, make test-fw-host) on
+# the host; test-linux-emu runs it, as CI's linux job does
+test-vuxlink-host:
+	cd linux_workspace/userland/vuxlink && $(CARGO) test --lib --target $(HOST_TARGET)
 
 LOCKSTEP_TRACE_FILE = $(BUILD_DIR)/sim/verilator/tb_soc_top/run_test_soc_lockstep/lockstep.trace
 
