@@ -380,8 +380,8 @@ def test_python(linux):
     linux.md, "MicroPython") right after the boot's commands: `python -c` prints MPY's answer,
     and what it adds to MPY's run, recorded for test_record_measurements: the launcher's run
     with MPY read from the card, then the next one, against MPY itself (when a
-    free block of MPY_ORDER is left for it: MPY's exec trims its block, which may then not join
-    again; without one the launcher's drop is what gives one back)."""
+    free block of MPY_ORDER is left for it; without one the launcher's drop is what gives one
+    back)."""
     order = linux_checks.MPY_ORDER
     assert wait_large(linux), f"no free block of order {BUSYBOX_ORDER} for the launcher's shell"
     runs = {}

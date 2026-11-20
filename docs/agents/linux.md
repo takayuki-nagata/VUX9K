@@ -960,12 +960,15 @@ each use** (package `vux9k-bbtools`, `linux_workspace/userland/bbtools/`), in
   512,448 B.
 - **Each exec of MPY takes an order-7 block** (~512 KB: 119 pages, `flthdr -p`'s text, data,
   bss and 24 KB stack, round up to 128). After the boot one or two are free ("Memory budget":
-  `6:4 7:1 8:1`), and the card's reads and MPY's own execs break them: an exec's block is a
-  private mmap, which noMMU allocates as a power of two and trims (mm/nommu.c,
-  `vm.nr_trim_pages`, 1 by default), so MPY's 119 pages free the block's other 9 at once, the
-  next allocations (MPY's own file into the page cache first) take them, and the block doesn't
-  join again when MPY ends. A run of the board's script with the emulator stopped while it
-  typed found none left by the sixth exec (`HEAP.PY`: `[4, 3, 2, 3, 3, 4, 5, 0, ...]`).
+  `6:4 7:1 8:1`), and the card's reads break them. An exec's block is a private mmap, which
+  noMMU allocates as a power of two and by default trims (mm/nommu.c, `vm.nr_trim_pages` 1):
+  MPY's 119 pages freed the block's other 9 at once, the next allocations (MPY's own file into
+  the page cache first) took them, and the block didn't join again when MPY ended (a run of the
+  board's script with the emulator stopped while it typed found none left by the sixth exec,
+  `HEAP.PY`: `[4, 3, 2, 3, 3, 4, 5, 0, ...]`). **The kernel trims nothing**
+  (`CONFIG_NOMMU_INITIAL_TRIM_EXCESS=0` in the fragment, since 2026-11-20): a mapping keeps its
+  whole block, at most a block's last part unused (busybox ~24 KB of 256 KB), and the block
+  joins its buddy whole when the mapping goes. The launcher depends on it (below).
 - **Once broken, an order-7 block mostly stays broken, and no reclaim brings it back.** Walks
   of `mem_map` on the emulator (2026-11-16) found an order-7 block free right after the boot;
   after a long session every pageblock not reserved (512 KB: `pageblock_order` is 7 here, so a
@@ -1004,7 +1007,14 @@ each use** (package `vux9k-bbtools`, `linux_workspace/userland/bbtools/`), in
     keeps the old one in `bprm->old_mm`) and then `setup_new_exec`, which `mmput`s the old mm
     (`exec_mm_put_old`; nommu's `__put_nommu_region` frees a `VM_MAPPED_COPY` region's pages,
     `free_page_series`) before `load_flat_file`'s `vm_mmap` of the text and data; the freed
-    order-6 half joins its free buddy into the order-7 block again. That holds for the
+    order-6 half joins its free buddy into the order-7 block again. Only because the shell's block
+    was not trimmed: with `nr_trim_pages` 1 its tail (~6 pages) went back when busybox started,
+    something allocated in between kept one of them, and MPY's exec failed with the buddy free
+    (the emulator, 2026-11-20, `test_python_from_its_shells_block` through the second stage,
+    after a change of the card's files moved the layout: `/proc/pagetypeinfo` after the
+    launcher's look and after its drop showed the unmovable order-6 buddy free both times; with
+    `nr_trim_pages` 0 the same run passed). Hence the fragment's
+    `CONFIG_NOMMU_INITIAL_TRIM_EXCESS=0`. That holds for the
     launcher's own copy only: its `/bin/sh` was a vfork child of the login shell, whose exec
     put the parent's mm and freed nothing, while the launcher's `exec $MPY` puts its own.
     `test_linux.py`'s `test_python_from_its_shells_block` makes that state and shows it
