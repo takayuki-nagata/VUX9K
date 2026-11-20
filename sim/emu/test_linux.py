@@ -1109,8 +1109,11 @@ def test_vuxlink(linux, monkeypatch):
     with pytest.raises(vux_tool.UploadError, match="CRC mismatch"):
         vux_tool.send_upload_v2(ser, b"abc" * 200, crc_override=1, pace=(16, 0.012))
     vux_tool._vuxlink_prompt(ser, 10.0)
+    # The console the shell's again: its echo of the line (command() reads after it)
+    mark = len(soc.uart_received())
     out = command(linux, "ls -a; echo link-echo")
-    assert "echo link-echo" in out and "\nlink-echo" in out.replace("\r\n", "\n"), out
+    assert b"ls -a; echo link-echo" in soc.uart_received()[mark:], out
+    assert "\nlink-echo" in out.replace("\r\n", "\n"), out
     assert ".part" not in out and "LINKE.BIN" not in out and all(name in out for name in files), out
     command(linux, "rm " + " ".join(files))
 
