@@ -1134,6 +1134,44 @@ def test_vuxlink(linux, monkeypatch):
     command(linux, "rm " + " ".join(files))
 
 
+# The UART's RX takes a 32-byte FIFO, which liteuart drained on a poll timer: re-armed with
+# jiffies + 1 from its callback, which the timer wheel rounds up a jiffy, so every 20 ms
+# (HZ 100). A put at linux-put's pacing filled it in a normal window, and a late poll dropped
+# a chunk's end (V8b, the board's 2 of 10). 16 bytes every 6 ms is more than a 20 ms poll
+# takes (three chunks a window) and far below what the interrupt does
+FAST_PUT_PACE = (16, 6)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="liteuart polls the RX FIFO every 20 ms (no interrupt: riscv-intc's MEIP is per-CPU)",
+)
+def test_uart_on_its_interrupt(linux, monkeypatch):
+    """liteuart takes the RX FIFO on the UART's interrupt (MEIP, linux_workspace/kernel/patches'
+    irqchip): its line in /proc/interrupts counts, and a linux-put paced faster than a poll
+    every 20 ms could keep up with (FAST_PUT_PACE) arrives whole, none of the FIFO's bytes
+    dropped."""
+    soc = linux.soc
+    monkeypatch.setattr(vux_tool, "time", EmuClock(soc))
+    ser = EmuSerial(soc, timeout=0.05)
+    # The interrupt first: on a polled UART the put would drop bytes, and send_paced refuses
+    # a SoC that has dropped any, which would fail the tests after this one
+    before = command(linux, "cat /proc/interrupts")
+    first = linux_checks.interrupt_count(before, "liteuart")
+    assert first is not None, before
+    data = random.Random(10).randbytes(1300)
+    dropped = soc.uart_rx_dropped
+    chunk, gap_ms = FAST_PUT_PACE
+    ok = vux_tool.linux_put(ser, data, "FAST.BIN", chunk=chunk, gap_ms=gap_ms)
+    lost = soc.uart_rx_dropped - dropped
+    after = command(linux, "cat /proc/interrupts")
+    assert ok.endswith(f"{len(data)} bytes CRC {binascii.crc32(data) & 0xFFFFFFFF:08X}"), ok
+    assert lost == 0, f"{lost} bytes dropped"
+    count = linux_checks.interrupt_count(after, "liteuart")
+    assert count is not None and count > first, (before, after)
+    command(linux, "rm FAST.BIN")
+
+
 def test_reboot(linux):
     """reboot at the shell: init stops every process, syncs and unmounts the card (vfat's
     dirty bit, set while it was mounted, clear again), and the kernel's syscon-reboot

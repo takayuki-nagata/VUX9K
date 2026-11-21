@@ -620,6 +620,16 @@ def pids(ps_out: str, name: str) -> list[int]:
     return found
 
 
+def interrupt_count(text: str, name: str) -> int | None:
+    """/proc/interrupts' count of the interrupt whose line ends with name (its action, the
+    driver's name), or None without one."""
+    for line in text.splitlines():
+        words = line.split()
+        if len(words) >= 3 and words[0].endswith(":") and words[-1] == name:
+            return int(words[1])
+    return None
+
+
 def cpu_ticks(stat: str) -> int:
     """A process's CPU time so far in clock ticks (utime + stime) from its /proc/<pid>/stat."""
     # The command (field 2) is in parentheses and may hold spaces: count from its end
