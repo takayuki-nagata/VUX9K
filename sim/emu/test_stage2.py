@@ -144,7 +144,7 @@ def test_banner_handoff_and_help():
     assert S2_BANNER in out and "Type help for the commands." in out
     assert handoff(out) == (1, FAT_LBA, STAGE1_VERSION)
     out = s2_cmd(soc, "help")
-    for c in ["ls [PATH]", "cd PATH | pwd", "cat FILE", "hexdump FILE", "rm FILE", "mkdir DIR", "rmdir DIR",
+    for c in ["ls [PATH]", "cd PATH | pwd", "cat FILE", "hexdump FILE", "crc FILE", "rm FILE", "mkdir DIR", "rmdir DIR",
               "mv SRC DST", "put NAME", "run FILE", "info", "install [-u]", "reset"]:  # fmt: skip
         assert f"  {c} " in out, (c, out)
     assert "  linux [IMAGE DTB]\n" in out and "(default \\VUX9K\\LINUX\\Image, \\VUX9K\\LINUX\\vux9k.dtb)" in out
@@ -182,6 +182,8 @@ def test_needs_rv32m(m_ext):
         ("cd", "cd PATH"),
         ("cat", "cat FILE"),
         ("hexdump A B", "hexdump FILE"),
+        ("crc", "crc FILE"),
+        ("crc A B", "crc FILE"),
         ("rm", "rm FILE"),
         ("mkdir", "mkdir DIR"),
         ("rmdir A B", "rmdir DIR"),
@@ -285,6 +287,46 @@ def test_cat_and_hexdump():
     assert s2_cmd(soc, "hexdump EMPTY.DAT") == ""
     assert err(s2_cmd(soc, "cat DOCS")) == "is a directory"
     assert err(s2_cmd(soc, "hexdump NOPE")) == "not found"
+
+
+def crc_line(data: bytes) -> str:
+    """`crc`'s line: binascii.crc32's value (zlib's is the same) and the size."""
+    return f"[CRC] {zlib.crc32(data):08X} {len(data)}\n"
+
+
+# `crc` reads the file a sector at a time (Volume::for_each_sector) and runs the table's
+# CRC-32 over it: 128 cycles a byte measured (2026-11-22, 300 KB; `run`'s reads of runs of
+# clusters into the PSRAM, then the CRC from there, took 103)
+CRC_CYCLES_PER_BYTE = 160
+
+
+def test_crc():
+    big = bytes((i * 151 + (i >> 9)) & 0xFF for i in range(200_000))
+    soc, _ = boot_s2(FILES | {"DOCS/BIG.BIN": big})
+    assert s2_cmd(soc, "crc README.TXT") == crc_line(b"hi\n")
+    assert s2_cmd(soc, "crc EMPTY.DAT") == "[CRC] 00000000 0\n"
+    assert s2_cmd(soc, "crc /vux9k/apps/hello.bin") == crc_line(bytes(range(40)))
+    assert s2_cmd(soc, "crc VUX9K/STAGE2.BIN") == crc_line(stage2())
+    # Many clusters, at the pace of a sector's read and its CRC
+    soc.run(50 * UART_BIT)
+    t0 = soc.cycle
+    assert s2_cmd(soc, "crc DOCS/BIG.BIN", timeout_cycles=len(big) * CRC_CYCLES_PER_BYTE) == crc_line(big)
+    took = soc.cycle - t0
+    print(f"\ncrc: {took / len(big):.1f} cycles a byte")
+    assert took < len(big) * CRC_CYCLES_PER_BYTE, took / len(big)
+    assert err(s2_cmd(soc, "crc DOCS")) == "is a directory"
+    assert err(s2_cmd(soc, "crc /")) == "is a directory"
+    assert err(s2_cmd(soc, "crc NOPE")) == "not found"
+    assert err(s2_cmd(soc, "crc README.TXT/X")) == "not a directory"
+
+
+def test_crc_of_long_names_through_vux_tool(tool):
+    """`crc` finds long names (fixture mkfs_lfn), and vux_tool's s2_cmd takes its line."""
+    soc, ser = tool(lfn_card(), ram_boot=True)
+    assert vux_tool.s2_cmd(ser, "crc abcdefghij.kl") == crc_line(b"thirteen\n")
+    assert vux_tool.s2_cmd(ser, "crc ABCDEF~1.KL") == crc_line(b"thirteen\n")
+    with pytest.raises(vux_tool.S2Error, match="not found"):
+        vux_tool.s2_cmd(ser, "crc missing.txt")
 
 
 def test_hexdump_across_sectors():
@@ -939,8 +981,9 @@ def test_commands_stay_within_the_stack(tool):
     files = {S2: stage2(), "D1/D2/D3/D4/NOTE.TXT": b"note\n", "BAD/CRC.BIN": REFUSED["CRC.BIN"][0]}
     soc, ser = tool(card(files))
     used = {}
-    for line in ["ls /", "cd D1/D2/D3/D4", "pwd", "cat NOTE.TXT", "hexdump NOTE.TXT", "cd /", "mkdir TMP",
-                 "mv D1/D2/D3/D4/NOTE.TXT TMP/N.TXT", "rm TMP/N.TXT", "rmdir TMP", "info", "help"]:  # fmt: skip
+    lines = ["ls /", "cd D1/D2/D3/D4", "pwd", "cat NOTE.TXT", "hexdump NOTE.TXT", "crc NOTE.TXT", "cd /",
+             "mkdir TMP", "mv D1/D2/D3/D4/NOTE.TXT TMP/N.TXT", "rm TMP/N.TXT", "rmdir TMP", "info", "help"]  # fmt: skip
+    for line in lines:
         vux_tool.s2_cmd(ser, line)
         used[line] = stack_used(soc, DTB_SLOT)
     vux_tool.s2_cmd(ser, "run BAD/CRC.BIN", check=False)

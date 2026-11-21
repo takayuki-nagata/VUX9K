@@ -34,6 +34,7 @@ Commands (paths with / or \\, . and .., 8.3 or long names):
   cd PATH | pwd    change | show the current directory
   cat FILE         print a file
   hexdump FILE     print a file in hex
+  crc FILE         CRC-32 and size of a file
   rm FILE          remove a file
   mkdir DIR        make a directory
   rmdir DIR        remove an empty directory
@@ -87,6 +88,7 @@ enum Cmd {
     Cd,
     Cat,
     Hexdump,
+    Crc,
     Rm,
     Mkdir,
     Rmdir,
@@ -97,11 +99,12 @@ enum Cmd {
     Info,
 }
 
-const CARD_CMDS: [(&[u8], Cmd, usize, usize, &str); 12] = [
+const CARD_CMDS: [(&[u8], Cmd, usize, usize, &str); 13] = [
     (b"ls", Cmd::Ls, 0, 1, "ls [PATH]"),
     (b"cd", Cmd::Cd, 1, 1, "cd PATH"),
     (b"cat", Cmd::Cat, 1, 1, "cat FILE"),
     (b"hexdump", Cmd::Hexdump, 1, 1, "hexdump FILE"),
+    (b"crc", Cmd::Crc, 1, 1, "crc FILE"),
     (b"rm", Cmd::Rm, 1, 1, "rm FILE"),
     (b"mkdir", Cmd::Mkdir, 1, 1, "mkdir DIR"),
     (b"rmdir", Cmd::Rmdir, 1, 1, "rmdir DIR"),
@@ -156,6 +159,7 @@ fn execute(ctx: &mut Ctx, line: &[u8]) {
         Cmd::Cd => cmds::cd(ctx, &mut card, path),
         Cmd::Cat => cmds::show(&mut card, path, false),
         Cmd::Hexdump => cmds::show(&mut card, path, true),
+        Cmd::Crc => cmds::crc(&mut card, path),
         Cmd::Rm => cmds::rm(&mut card, path),
         Cmd::Mkdir => cmds::mkdir(&mut card, path),
         Cmd::Rmdir => cmds::rmdir(&mut card, path),

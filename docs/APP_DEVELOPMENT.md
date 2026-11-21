@@ -78,9 +78,9 @@ Linux's UART has a 32-byte RX FIFO and a paste sent back to back can lose bytes
 (`--paste-chunk`, `--paste-gap-ms`).
 
 The second stage is a file manager and launcher (`help` lists its commands; the README's
-"The second stage's prompt" describes them): `ls`, `cd`, `cat`, `hexdump`, `rm`, `mkdir`,
-`rmdir`, `mv`, `put` (a file over the serial port), `run`, `linux`, `info`, `install`,
-`reset`. It reads FAT32 with 8.3 and long names (long names read only); what it writes gets
+"The second stage's prompt" describes them): `ls`, `cd`, `cat`, `hexdump`, `crc` (a file's
+CRC-32 and size), `rm`, `mkdir`, `rmdir`, `mv`, `put` (a file over the serial port), `run`,
+`linux`, `info`, `install`, `reset`. It reads FAT32 with 8.3 and long names (long names read only); what it writes gets
 8.3 names. `linux [IMAGE DTB]` boots a noMMU Linux kernel as `make linux` builds it, the
 upstream `Image` and its device tree unchanged (by default `\VUX9K\LINUX\Image` and
 `\VUX9K\LINUX\vux9k.dtb`; `vux_tool.py linux`), in M-mode at `0x8000_0000` with `a1` =

@@ -197,6 +197,24 @@ pub fn show(c: &mut Card, path: &[u8], hex: bool) -> Result {
     Ok(r?)
 }
 
+/// `crc FILE`: one `[CRC] XXXXXXXX SIZE` line, the file's CRC-32 as binascii.crc32
+/// gives it (vux_tool's put-tree compares it with the host's copy).
+pub fn crc(c: &mut Card, path: &[u8]) -> Result {
+    let (vol, cwd) = (&mut c.vol, &c.cwd);
+    let f = vol.resolve(cwd, path)?;
+    if f.is_dir() {
+        return Err(Error::IsDir);
+    }
+    let mut crc = 0xFFFF_FFFF;
+    vol.for_each_sector(&f, &mut |data| crc = fw_common::crc32_update(data, crc))?;
+    Uart::print_str("[CRC] ");
+    Uart::print_hex(crc ^ 0xFFFF_FFFF);
+    Uart::print_str(" ");
+    Uart::print_dec(f.size);
+    Uart::print_str("\n");
+    Ok(())
+}
+
 pub fn rm(c: &mut Card, path: &[u8]) -> Result {
     let (vol, cwd) = (&mut c.vol, &c.cwd);
     let (_, e) = vol.locate(cwd, path)?;

@@ -318,6 +318,7 @@ and `..`, and 8.3 or long names, relative to the current directory:
 | `ls [PATH]` | List a directory (8.3 name, size or `<DIR>`, long name), or show one file |
 | `cd PATH`, `pwd` | Change, show the current directory |
 | `cat FILE`, `hexdump FILE` | Print a file, as it is or in hex |
+| `crc FILE` | Print `[CRC] XXXXXXXX SIZE`: the file's CRC-32 (as Python's `binascii.crc32`) in hex and its size in bytes |
 | `rm FILE` | Remove a file |
 | `mkdir DIR`, `rmdir DIR` | Make a directory (8.3 name), remove an empty one |
 | `mv SRC DST` | Move or rename a file (`DST` may be a directory) |
