@@ -519,6 +519,30 @@ def link(ser, times: dict[str, float]) -> list[str]:
         return [f"vuxlink: {e}"]
     failures = [] if got == data else [f"linux-get: {len(got)} B back, not the {LINK_BYTES} B put"]
     run_command(ser, f"rm {LINK_FILE}")
+    return failures + put_tree(ser, times)
+
+
+# vux_tool linux-put-tree's small tree (vuxlink list and sum), put twice into the home
+TREE_DIR = "ptree"
+TREE_FILES = {"a.txt": b"aaa\n", "sub/Long Name.py": b"print(6 * 7)\n", "sub/B.BIN": bytes(range(256))}
+
+
+def put_tree(ser, times: dict[str, float]) -> list[str]:
+    """TREE_FILES into the home with linux-put-tree, then again (nothing sent: each the same by
+    vuxlink's sum), then the tree removed; [TIME] lines for both. Returns the failures."""
+    tree = {f"{TREE_DIR}/{rel}": data for rel, data in TREE_FILES.items()}
+    failures = []
+    try:
+        for run, want in (("first", len(tree)), ("again", 0)):
+            t = time.monotonic()
+            sent, _ = vux_tool.put_tree(vux_tool.LinuxCard(ser, TREE_DIR), tree)
+            times[f"linux-put-tree {run} ({len(tree)} files, {len(sent)} put)"] = time.monotonic() - t
+            if len(sent) != want:
+                failures.append(f"linux-put-tree {run}: {len(sent)} files put, not {want}")
+    except (vux_tool.LinuxShellError, vux_tool.LinkError, vux_tool.S2Error) as e:
+        time.sleep(LINK_GIVE_UP_S)
+        failures.append(f"linux-put-tree: {e}")
+    run_command(ser, f"rm -r {TREE_DIR}")
     return failures
 
 

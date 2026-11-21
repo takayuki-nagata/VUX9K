@@ -12,7 +12,7 @@ For the two-stage boot on the Tang Nano 9K and its emulator:
 - the second stage's prompt: files on the card (ls, mkdir, put, put-tree) and starting an application
   (run-app),
 - Linux's shell on the board's console: its clock set from the host's (linux-time), files to
-  and from it (linux-put, linux-get: vuxlink),
+  and from it (linux-put, linux-put-tree, linux-get: vuxlink),
 - transfer v2 (send_upload_v2) and the functions the tests use.
 """
 
@@ -1186,6 +1186,84 @@ def _vuxlink_prompt(ser, timeout, text=""):
         raise LinkError(f"no prompt after vuxlink: {e}") from None
 
 
+def linux_run(ser, line, timeout, what):
+    """At Linux's shell prompt: the command line run, what it printed (without its echo, the
+    kernel's lines and the next prompt, stripped). Raises LinuxShellError without a prompt,
+    LinkError (what: ...) without one after it."""
+    linux_prompt(ser)
+    try:
+        text = linux_send_line(ser, line)
+        text = linux_read_until(ser, LINUX_PROMPT, timeout, text)
+    except TimeoutError as e:
+        raise LinkError(f"{what}: {e}") from None
+    out = linux_without_kernel_lines(text)
+    at = out.find(line)
+    return LINUX_PROMPT.sub("", out[at + len(line) :] if at >= 0 else out).strip()
+
+
+class LinuxCard:
+    """put_files' view of Linux's files through its shell (linux-put-tree): paths as the
+    shell takes them (relative to its directory, or absolute), any names vfat takes. The
+    sizes come from one `vuxlink list` of root, the tree put_files writes into."""
+
+    def __init__(self, ser, root, timeout=10.0):
+        self.ser, self.timeout = ser, timeout
+        self.root = root.rstrip("/")
+        self.tree = None
+
+    @staticmethod
+    def key(name):
+        return name
+
+    def _vuxlink(self, cmd, path, timeout):
+        out = linux_run(self.ser, f"{VUXLINK} {cmd} {shlex.quote(path)}", timeout, f"vuxlink {cmd} {path}")
+        # vuxlink's lines come through the tty's ONLCR (CR LF); a name may end in spaces
+        lines = [ln.rstrip("\r") for ln in out.splitlines() if ln.strip()]
+        bad = next((ln for ln in lines if ln.startswith("[ERR]") or _VUXLINK_FAILED.match(ln)), None)
+        if bad:
+            raise LinkError(f"vuxlink {cmd} {path}: {bad.strip()}")
+        return lines
+
+    def _list(self):
+        """{directory: {name: size, or None for a directory}} below root, from vuxlink list."""
+        tree: dict[str, dict[str, int | None]] = {}
+        lines = self._vuxlink("list", self.root or ".", 120.0)
+        if lines == ["[NONE]"]:
+            return tree
+        if not lines or not re.fullmatch(r"\[OK\] \d+", lines[-1].strip()):
+            raise LinkError(f"vuxlink list {self.root or '.'}: {lines[-1:]!r}")
+        tree[self.root] = {}
+        for ln in lines[:-1]:
+            m = re.fullmatch(r"\[D\] (.+)|\[F\] (\d+) (.+)", ln)
+            if not m:
+                raise LinkError(f"vuxlink list: {ln!r}")
+            rel = m.group(1) or m.group(3)
+            path = f"{self.root}/{rel}" if self.root else rel
+            parent, _, name = path.rpartition("/")
+            tree.setdefault(parent, {})[name] = None if m.group(1) else int(m.group(2))
+            if m.group(1):
+                tree.setdefault(path, {})
+        return tree
+
+    def listdir(self, path):
+        if self.tree is None:
+            self.tree = self._list()
+        return self.tree.get(path)
+
+    def mkdir_p(self, path):
+        out = linux_run(self.ser, f"mkdir -p {shlex.quote(path)}", self.timeout, f"mkdir -p {path}")
+        if out:
+            raise LinkError(f"mkdir -p {path}: {out}")
+
+    def crc(self, path):
+        lines = self._vuxlink("sum", path, 60.0)
+        m = re.fullmatch(r"\[SUM\] ([0-9A-F]{8}) (\d+)", lines[-1].strip()) if lines else None
+        return (int(m.group(1), 16), int(m.group(2))) if m else None
+
+    def put(self, path, data):
+        return f"[PUT] {path}: " + linux_put(self.ser, data, path, timeout=self.timeout)
+
+
 def linux_put(ser, data, remote, progress_cb=None, timeout=10.0, chunk=LINUX_PUT_CHUNK, gap_ms=LINUX_PUT_GAP_MS):
     """At Linux's shell prompt: data into the board's file `remote` (relative to the shell's
     directory), with `vuxlink recv` and transfer v2, each block's bytes paced (chunk bytes,
@@ -1196,16 +1274,7 @@ def linux_put(ser, data, remote, progress_cb=None, timeout=10.0, chunk=LINUX_PUT
     shell's (transfer v2 takes 1 byte or more): `true >PATH`, which says nothing unless it
     fails."""
     if not data:
-        linux_prompt(ser)
-        line = f"true >{shlex.quote(remote)}"
-        try:
-            text = linux_send_line(ser, line)
-            text = linux_read_until(ser, LINUX_PROMPT, timeout, text)
-        except TimeoutError as e:
-            raise LinkError(f"linux-put {remote}: {e}") from None
-        out = linux_without_kernel_lines(text)
-        at = out.find(line)
-        out = LINUX_PROMPT.sub("", out[at + len(line) :] if at >= 0 else out).strip()
+        out = linux_run(ser, f"true >{shlex.quote(remote)}", timeout, f"linux-put {remote}")
         if out:
             raise LinkError(f"linux-put {remote}: {out}")
         return f"[OK] 0 bytes CRC {0:08X}"
@@ -1617,7 +1686,8 @@ def tree_files(src, dest="", short_names=True):
     naming each path that has a part which isn't an 8.3 name (before anything is written)."""
     if not os.path.isdir(src):
         sys.exit(f"put-tree: {src} is not a directory")
-    dest = "/".join(p for p in re.split(r"[/\\]", dest) if p)
+    lead = "/" if dest.startswith("/") and not short_names else ""
+    dest = lead + "/".join(p for p in re.split(r"[/\\]" if short_names else "/", dest) if p)
     files, empty, bad = {}, [], []
     for root, dirs, names in os.walk(src):
         dirs.sort()
@@ -1713,6 +1783,17 @@ def cmd_linux_put(args):
         print(f"\n{remote}: {ok} ({time.monotonic() - t:.1f} s)")
     except (LinuxShellError, LinkError) as e:
         sys.exit(f"\n{e}")
+    finally:
+        ser.close()
+
+
+def cmd_linux_put_tree(args):
+    files, empty = tree_files(args.src, args.dest, short_names=False)
+    ser = open_port(args.port, baudrate=args.baud)
+    try:
+        put_tree(LinuxCard(ser, args.dest), files, empty, force=args.force)
+    except (LinuxShellError, LinkError) as e:
+        sys.exit(str(e))
     finally:
         ser.close()
 
@@ -1868,6 +1949,18 @@ def main():
         help=f"ms from one chunk to the next within a block (default: {LINUX_PUT_GAP_MS})",
     )
 
+    sub_ltree = subparsers.add_parser(
+        "linux-put-tree",
+        help="Put a directory's files on Linux over its console (vuxlink; those the same there are skipped)",
+        description="Every file below SRC goes to DEST on the board (the shell's directory by default), "
+        "the directories made with mkdir -p. A file whose size and CRC-32 the board's already has "
+        "(vuxlink list and sum) is skipped. Files only on the board are left as they are. At ~1.3 KB/s, "
+        "for small files; the second stage's put-tree takes a kernel's tree.",
+    )
+    sub_ltree.add_argument("src", help="the host's directory")
+    sub_ltree.add_argument("dest", nargs="?", default="", help="the board's directory (default: the shell's)")
+    sub_ltree.add_argument("--force", action="store_true", help="put every file, also those the same there")
+
     sub_lget = subparsers.add_parser(
         "linux-get", help="Get a file from Linux over its console (types vuxlink send at the shell's prompt)"
     )
@@ -1922,6 +2015,8 @@ def _dispatch(args):
         cmd_linux_time(args)
     elif args.command == "linux-put":
         cmd_linux_put(args)
+    elif args.command == "linux-put-tree":
+        cmd_linux_put_tree(args)
     elif args.command == "linux-get":
         cmd_linux_get(args)
 

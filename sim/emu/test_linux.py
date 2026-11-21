@@ -1134,6 +1134,33 @@ def test_vuxlink(linux, monkeypatch):
     command(linux, "rm " + " ".join(files))
 
 
+def test_linux_put_tree(linux, monkeypatch, tmp_path):
+    """vux_tool's linux-put-tree with the card's vuxlink (list, sum): a small tree into the
+    home, long names too; again with nothing sent; a file of the same size with other bytes
+    and a new one sent, the rest not; the files read back with linux-get."""
+    soc = linux.soc
+    monkeypatch.setattr(vux_tool, "time", EmuClock(soc))
+    ser = EmuSerial(soc, timeout=0.05)
+    files = {"a.txt": b"aaa\n", "sub/Long Name.py": b"print(6 * 7)\n", "sub/deep/B.BIN": bytes(range(256))}
+    for rel, data in files.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_bytes(data)
+    tree, empty = vux_tool.tree_files(str(tmp_path), "ptree", short_names=False)
+    sent, same = vux_tool.put_tree(vux_tool.LinuxCard(ser, "ptree"), tree, empty)
+    assert sorted(sent) == sorted(tree) and same == []
+    sent, same = vux_tool.put_tree(vux_tool.LinuxCard(ser, "ptree"), tree, empty)
+    assert sent == [] and sorted(same) == sorted(tree)
+    tree["ptree/a.txt"] = b"AAA\n"
+    tree["ptree/new.txt"] = b"new\n"
+    sent, same = vux_tool.put_tree(vux_tool.LinuxCard(ser, "ptree"), tree, empty)
+    assert sorted(sent) == ["ptree/a.txt", "ptree/new.txt"] and len(same) == 2
+    for path, data in tree.items():
+        assert vux_tool.linux_get(ser, path) == data, path
+    out = command(linux, "vuxlink sum ptree/sub; vuxlink sum ptree/nofile; vuxlink list nodir")
+    assert "[ERR]" in out and out.count("[NONE]") == 2, out
+    command(linux, "rm -r ptree")
+
+
 # The UART's RX takes a 32-byte FIFO, which liteuart drained on a poll timer: re-armed with
 # jiffies + 1 from its callback, which the timer wheel rounds up a jiffy, so every 20 ms
 # (HZ 100). A put at linux-put's pacing filled it in a normal window, and a late poll dropped

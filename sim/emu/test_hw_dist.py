@@ -782,3 +782,19 @@ def test_linux_script_cuts_the_card(monkeypatch):
     port = CutPort(cut_console(linux_checks.CARD_CHECK_CLEAN).replace(linux_checks.CARD_CHECKING, "init: x"), replies)
     _, got = hw_linux.cut(port, b"", {}, True, None)
     assert len(got) == 1 and got[0].startswith("after the cut: ") and "not received" in got[0], got
+
+
+def test_hw_linux_put_tree_wants_nothing_sent_again(monkeypatch):
+    """hw_linux.put_tree: linux-put-tree twice, every file the first time, none the second;
+    a second run that sends files fails, and the tree is removed either way."""
+    import hw_linux
+
+    tree = [f"{hw_linux.TREE_DIR}/{rel}" for rel in hw_linux.TREE_FILES]
+    removed = []
+    monkeypatch.setattr(hw_linux, "run_command", lambda ser, cmd: removed.append(cmd))
+    for second, want in (([], []), (tree[:1], ["linux-put-tree again: 1 files put, not 0"])):
+        runs = iter([(tree, []), (second, tree[1:])])
+        monkeypatch.setattr(hw_linux.vux_tool, "put_tree", lambda card, files, *a, runs=runs, **kw: next(runs))
+        times: dict[str, float] = {}
+        assert hw_linux.put_tree(None, times) == want
+        assert len(times) == 2 and removed[-1] == f"rm -r {hw_linux.TREE_DIR}"

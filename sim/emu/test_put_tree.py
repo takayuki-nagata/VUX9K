@@ -217,3 +217,90 @@ def test_put_tree_writes_nothing_for_a_name_that_is_not_8_3(emu_tool, tmp_path):
     with pytest.raises(SystemExit):
         tool("put-tree", str(tmp_path))
     assert bytes(soc.sd_image()) == before
+
+
+# ----- linux-put-tree's side: vuxlink list and sum, a model of the shell ---------------
+
+
+class ModelShell:
+    """linux_run's answers for LinuxCard: vuxlink list/sum and mkdir -p over files
+    ({path: data}, the shell's directory "")."""
+
+    def __init__(self, files):
+        self.files = dict(files)
+        self.dirs = {d for p in files for d in self.parents(p)}
+        self.lines = []
+
+    @staticmethod
+    def parents(path):
+        parts = path.split("/")[:-1]
+        return ["/".join(parts[: i + 1]) for i in range(len(parts))]
+
+    def __call__(self, ser, line, timeout, what):
+        self.lines.append(line)
+        cmd, *args = line.split()
+        if cmd == "mkdir":
+            path = args[-1]
+            self.dirs |= set(self.parents(path + "/x"))
+            return ""
+        sub, path = args
+        if sub == "sum":
+            if path not in self.files:
+                return "[NONE]"
+            data = self.files[path]
+            return f"[SUM] {binascii.crc32(data) & 0xFFFFFFFF:08X} {len(data)}"
+        assert sub == "list"
+        root = "" if path == "." else path
+        if root and root not in self.dirs:
+            return "[NONE]"
+        pre = root + "/" if root else ""
+        out = [f"[D] {d[len(pre) :]}" for d in sorted(self.dirs) if d.startswith(pre)]
+        out += [f"[F] {len(v)} {p[len(pre) :]}" for p, v in self.files.items() if p.startswith(pre)]
+        return "\r\n".join(out + [f"[OK] {len(out)}"])
+
+
+def test_linux_card_lists_once_and_sums_what_has_the_same_size(monkeypatch):
+    shell = ModelShell({"proj/a.txt": b"aaa", "proj/sub/b.py": b"print(1)\n", "other.txt": b"x"})
+    monkeypatch.setattr(vux_tool, "linux_run", shell)
+    put = []
+
+    def linux_put(ser, data, path, **kw):
+        put.append(path)
+        return "[OK]"
+
+    monkeypatch.setattr(vux_tool, "linux_put", linux_put)
+    files = {
+        "proj/a.txt": b"AAA",
+        "proj/sub/b.py": b"print(1)\n",
+        "proj/new/c.md": b"# c\n",
+        "proj/Long Name.txt": b"z",
+    }
+    sent, same = vux_tool.put_files(vux_tool.LinuxCard(None, "proj"), files)
+    assert same == ["proj/sub/b.py"] and sent == ["proj/a.txt", "proj/new/c.md", "proj/Long Name.txt"] == put
+    assert [ln for ln in shell.lines if "list" in ln] == ["vuxlink list proj"], "one list of the tree"
+    assert [ln for ln in shell.lines if "sum" in ln] == ["vuxlink sum proj/a.txt", "vuxlink sum proj/sub/b.py"]
+    assert "mkdir -p proj/new" in shell.lines
+
+
+def test_linux_card_into_a_directory_that_isnt_there(monkeypatch):
+    shell = ModelShell({})
+    monkeypatch.setattr(vux_tool, "linux_run", shell)
+    monkeypatch.setattr(vux_tool, "linux_put", lambda ser, data, path, **kw: "[OK]")
+    sent, same = vux_tool.put_files(vux_tool.LinuxCard(None, "/mnt/sd/proj/new"), {"/mnt/sd/proj/new/a/b.txt": b"b"})
+    assert sent == ["/mnt/sd/proj/new/a/b.txt"] and same == []
+    assert "mkdir -p /mnt/sd/proj/new/a" in shell.lines
+
+
+def test_linux_card_reports_vuxlink_errors(monkeypatch):
+    monkeypatch.setattr(vux_tool, "linux_run", lambda *a: "[ERR] proj: not a directory")
+    with pytest.raises(vux_tool.LinkError, match="not a directory"):
+        vux_tool.LinuxCard(None, "proj").listdir("proj")
+    monkeypatch.setattr(vux_tool, "linux_run", lambda *a: "-sh: vuxlink: not found")
+    with pytest.raises(vux_tool.LinkError, match="not found"):
+        vux_tool.LinuxCard(None, "").listdir("")
+
+
+def test_tree_files_keeps_linux_paths(tmp_path):
+    write_tree(tmp_path, {"Long Name.txt": b"", "a/b.txt": b""})
+    files, _ = vux_tool.tree_files(str(tmp_path), "/mnt/sd/proj/x/", short_names=False)
+    assert list(files) == ["/mnt/sd/proj/x/Long Name.txt", "/mnt/sd/proj/x/a/b.txt"]

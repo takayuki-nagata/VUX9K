@@ -284,6 +284,9 @@ python3 tools/vux_tool.py linux-time
 #     board: for small files (the Image and MicroPython go with the second stage's put)
 python3 tools/vux_tool.py linux-put notes.txt
 python3 tools/vux_tool.py linux-get /mnt/sd/VUX9K/LOG.TXT
+#     A directory's files into the board's (made with mkdir -p; those the same there, by
+#     vuxlink's list and sum, skipped)
+python3 tools/vux_tool.py linux-put-tree myproject myproject
 
 # 7. Trigger a hardware FPGA reset (openFPGALoader --reset: the FPGA reloads the bitstream
 #    from flash, so one loaded into SRAM with `make prog-sram` is gone)
