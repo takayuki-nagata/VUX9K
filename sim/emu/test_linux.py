@@ -1142,10 +1142,6 @@ def test_vuxlink(linux, monkeypatch):
 FAST_PUT_PACE = (16, 6)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="liteuart polls the RX FIFO every 20 ms (no interrupt: riscv-intc's MEIP is per-CPU)",
-)
 def test_uart_on_its_interrupt(linux, monkeypatch):
     """liteuart takes the RX FIFO on the UART's interrupt (MEIP, linux_workspace/kernel/patches'
     irqchip): its line in /proc/interrupts counts, and a linux-put paced faster than a poll
@@ -1293,17 +1289,17 @@ def paste(linux: Booted, pacer: vux_tool.Pacer | None) -> tuple[int, int]:
 
 def test_paste(linux):
     """A paste of 208 bytes at the shell (linux_checks.PASTE_LINES): back to back, the UART's
-    32-byte RX FIFO, which the polled liteuart driver empties every 10 ms (HZ 100), drops
-    bytes. That is how the SoC is, not a bug: the test wants some dropped there, the control
-    that shows the paste can lose bytes at all, and records how many (test_record_measurements
-    prints it). As the monitor sends them (16 bytes, 20 ms apart), none, and every line's
-    output. The last test on a boot: send_paced refuses a SoC that has dropped a byte."""
+    32-byte RX FIFO fills while the kernel has interrupts off for longer than 32 bytes take
+    (liteuart on its interrupt), so it may drop some: only recorded (test_record_measurements
+    prints it; 0 and 1 of the 208 B on the two boot paths, 2026-11-21). Until patch 0006 the
+    polled driver dropped 171-176, and the test wanted some dropped as its control; the
+    emulator's count of dropped bytes is held by its own tests and the lockstep's uart_drop.
+    As the monitor sends them (16 bytes, 20 ms apart), none, and every line's output. The last
+    test on a boot: send_paced refuses a SoC that has dropped a byte."""
     n = len(linux_checks.PASTE_LINES)
     size = sum(len(line) + 1 for line in linux_checks.PASTE_LINES)
     dropped, whole = paste(linux, None)
     PASTE[f"{linux.how}: back to back"] = f"{dropped} of {size} B dropped, {whole} of {n} lines whole"
-    # The control: the emulator is deterministic, and drops 171-176 of the 208 B
-    assert dropped > 0, PASTE
     dropped, whole = paste(linux, vux_tool.Pacer())
     PASTE[f"{linux.how}: monitor's pacing"] = f"{dropped} of {size} B dropped, {whole} of {n} lines whole"
     assert dropped == 0 and whole == n, PASTE

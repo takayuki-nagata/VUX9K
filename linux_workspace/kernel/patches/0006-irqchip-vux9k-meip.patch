@@ -1,0 +1,127 @@
+From: VUX9K
+Subject: [PATCH] irqchip: VUX9K machine external interrupt
+
+The SoC has no PLIC: its UART drives the hart's MEIP directly, which
+riscv-intc only offers as a per-CPU interrupt, so liteuart's request_irq
+failed and it polled on a timer (every 2 jiffies: the timer wheel rounds
+the re-arm up). Chain MEIP off riscv-intc as one interrupt that liteuart
+can request.
+
+---
+diff --git a/drivers/irqchip/Kconfig b/drivers/irqchip/Kconfig
+index 20b77fb..639f8ee 100644
+--- a/drivers/irqchip/Kconfig
++++ b/drivers/irqchip/Kconfig
+@@ -660,6 +660,16 @@ config RISCV_RPMI_SYSMSI
+ 	select GENERIC_MSI_IRQ
+ 	default RISCV
+ 
++config VUX9K_MEIP_INTC
++	bool "VUX9K machine external interrupt"
++	depends on RISCV && RISCV_M_MODE
++	select IRQ_DOMAIN
++	help
++	  The VUX9K SoC's one external interrupt source, its UART, wired
++	  to the hart's machine external interrupt (MEIP) with no PLIC:
++	  this chains it off riscv-intc as an ordinary interrupt that a
++	  driver can request.
++
+ config SIFIVE_PLIC
+ 	bool
+ 	depends on RISCV
+diff --git a/drivers/irqchip/Makefile b/drivers/irqchip/Makefile
+index ab33ccc..2b4593c 100644
+--- a/drivers/irqchip/Makefile
++++ b/drivers/irqchip/Makefile
+@@ -107,6 +107,7 @@ obj-$(CONFIG_RISCV_APLIC_MSI)		+= irq-riscv-aplic-msi.o
+ obj-$(CONFIG_RISCV_IMSIC)		+= irq-riscv-imsic-state.o irq-riscv-imsic-early.o irq-riscv-imsic-platform.o
+ obj-$(CONFIG_RISCV_RPMI_SYSMSI)		+= irq-riscv-rpmi-sysmsi.o
+ obj-$(CONFIG_SIFIVE_PLIC)		+= irq-sifive-plic.o
++obj-$(CONFIG_VUX9K_MEIP_INTC)		+= irq-vux9k-meip.o
+ obj-$(CONFIG_STARFIVE_JHB100_INTC)	+= irq-starfive-jhb100-intc.o
+ obj-$(CONFIG_ACLINT_SSWI)		+= irq-aclint-sswi.o
+ obj-$(CONFIG_IMX_IRQSTEER)		+= irq-imx-irqsteer.o
+diff --git a/drivers/irqchip/irq-vux9k-meip.c b/drivers/irqchip/irq-vux9k-meip.c
+new file mode 100644
+index 0000000..da23964
+--- /dev/null
++++ b/drivers/irqchip/irq-vux9k-meip.c
+@@ -0,0 +1,78 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * VUX9K machine external interrupt
++ *
++ * The SoC has no PLIC: its one external source, the UART, drives the hart's
++ * MEIP directly. riscv-intc gives the external interrupt as a per-CPU
++ * interrupt, which an ordinary driver can't request, so this chains it off
++ * riscv-intc as one interrupt (hwirq 0) of a domain of its own. The source is
++ * a level (the UART's EV_ENABLE & EV_STATUS); masking it clears mie.MEIE.
++ */
++
++#include <linux/interrupt.h>
++#include <linux/irq.h>
++#include <linux/irqchip.h>
++#include <linux/irqchip/chained_irq.h>
++#include <linux/irqdomain.h>
++#include <linux/of.h>
++#include <linux/of_irq.h>
++#include <asm/csr.h>
++
++static struct irq_domain *vux9k_meip_domain;
++
++static void vux9k_meip_mask(struct irq_data *d)
++{
++	csr_clear(CSR_IE, IE_EIE);
++}
++
++static void vux9k_meip_unmask(struct irq_data *d)
++{
++	csr_set(CSR_IE, IE_EIE);
++}
++
++static struct irq_chip vux9k_meip_chip = {
++	.name		= "vux9k-meip",
++	.irq_mask	= vux9k_meip_mask,
++	.irq_unmask	= vux9k_meip_unmask,
++};
++
++static void vux9k_meip_handle(struct irq_desc *desc)
++{
++	struct irq_chip *chip = irq_desc_get_chip(desc);
++
++	chained_irq_enter(chip, desc);
++	generic_handle_domain_irq(vux9k_meip_domain, 0);
++	chained_irq_exit(chip, desc);
++}
++
++static int vux9k_meip_map(struct irq_domain *d, unsigned int irq, irq_hw_number_t hwirq)
++{
++	irq_set_chip_and_handler(irq, &vux9k_meip_chip, handle_level_irq);
++	irq_set_noprobe(irq);
++	return 0;
++}
++
++static const struct irq_domain_ops vux9k_meip_ops = {
++	.map	= vux9k_meip_map,
++	.xlate	= irq_domain_xlate_onecell,
++};
++
++static int __init vux9k_meip_init(struct device_node *node, struct device_node *parent)
++{
++	unsigned int parent_irq = irq_of_parse_and_map(node, 0);
++
++	if (!parent_irq) {
++		pr_err("%pOF: no parent interrupt\n", node);
++		return -ENODEV;
++	}
++	vux9k_meip_domain = irq_domain_create_linear(of_fwnode_handle(node), 1,
++						     &vux9k_meip_ops, NULL);
++	if (!vux9k_meip_domain) {
++		irq_dispose_mapping(parent_irq);
++		return -ENOMEM;
++	}
++	irq_set_chained_handler(parent_irq, vux9k_meip_handle);
++	enable_percpu_irq(parent_irq, irq_get_trigger_type(parent_irq));
++	return 0;
++}
++IRQCHIP_DECLARE(vux9k_meip, "vux9k,meip-intc", vux9k_meip_init);
