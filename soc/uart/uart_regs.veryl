@@ -16,9 +16,11 @@
 //   0x1C RXFULL     bit 0: the RX FIFO is full
 //   0x20-0xFC       read 0, writes ignored
 // The events are levels, not LiteX's latched, write-1-to-clear EventSourceProcess: they
-// follow the FIFOs, so nothing is left to clear. EV_PENDING serves the two upstream drivers:
-// Linux's liteuart without an interrupt polls EV_PENDING from a timer and never writes
-// EV_ENABLE, so with nothing enabled EV_PENDING shows the levels; Zephyr's uart_liteuart
+// follow the FIFOs, so nothing is left to clear. EV_PENDING serves the upstream drivers:
+// Linux's liteuart on its interrupt (linux_workspace's patch 0006) enables RX, and TX while
+// it has bytes to send, and masks EV_PENDING with what it enabled; without an interrupt (as
+// before 0006) it polls EV_PENDING from a timer and never writes EV_ENABLE, so with nothing
+// enabled EV_PENDING shows the levels; Zephyr's uart_liteuart
 // enables what it wants and its uart_console ISR loops while irq_is_pending (EV_PENDING)
 // shows an event, so once anything is enabled a disabled event (TX, the FIFO having room,
 // is nearly always 1) is hidden. The interrupt (mip.MEIP) is |(EV_STATUS & EV_ENABLE), the
