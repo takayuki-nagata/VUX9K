@@ -202,6 +202,22 @@ small, and prefer an upstream driver and binding where one fits (the UART is ups
   the CRC16 and ~32% in the timer tick and the scheduler, which take ~22% of the CPU even when
   it is idle (one HZ 100 tick is ~40k cycles here; "The timer tick"). The block device's readahead (128 KB) also reads past what a
   short sequential read asks for: a 256 KB `dd` read 496 KB.
+- **vfat reads no directory ahead** (patches/0005-fat-no-dir-readahead.patch): upstream's
+  `fat_dir_readahead` (fs/fat/dir.c) read a directory's whole cluster when its first sector was
+  read, one buffer head, so one single-block request (CMD17), a sector. An SD card is formatted
+  with 32 KB clusters (the board's 128 GB card: 64 sectors), so each directory a path went
+  through cost 64 requests of ~14 ms each on the board (~11 ms of it the CPU: the polled
+  driver), even when the entry was in its first sector: the boot's lookups (the clock's file,
+  the home) made 456 CMD17s, ~10 s, and an `ls` of a directory after a drop of the caches took
+  6 s (2026-11-21, a timing patch in mmc_spi on the board; the card's own wait was ~2.5 ms of
+  each request). Without it a lookup reads the sectors it scans: 17 CMD17s at the boot,
+  `[LINUX]` to the prompt 28.6 s -> 14.4 s, that `ls` 1.6-2.1 s; `dd` and fatcheck, which read
+  the block device, are unchanged. A readahead in a plug (one CMD18 per 16 blocks) was tried
+  too: it still reads the whole cluster (init from the mount to the shell 5.2 s, against 1.1 s
+  without readahead and 10.7 s with upstream's: the emulator on such a card). The tests' cards have one-sector clusters, where the readahead
+  never ran (`sec_per_clus == 1`), which is why the emulator didn't show it;
+  `test_linux.py`'s `test_card_of_32_kb_clusters` boots a card of 32 KB clusters and wants
+  fewer CMD17s than a cluster has sectors.
 - **What the block layer costs in RAM** (2026-11, the emulator; SLUB_TINY has no slabinfo, so
   the slab pages were counted per cache by reading `mem_map` and `slab_caches` from the
   emulator's PSRAM with `Soc.xmem_word`): kernel code 1,770K → 2,191K, Slab 368 →
@@ -1227,7 +1243,8 @@ each use** (package `vux9k-bbtools`, `linux_workspace/userland/bbtools/`), in
   - `POSIX_TIMERS` off (no `run_posix_cpu_timers` on the tick) would take `setitimer`, which
     init's `alarm` needs; `RANDOMIZE_KSTACK_OFFSET` and `DEBUG_MISC` off changed nothing beyond
     noise. A cheaper tick would need patches to the timekeeping or scheduler core, which this
-    tree doesn't carry (only drivers: "Kernel patches").
+    tree doesn't carry (its patches are drivers and small changes to the block and file
+    system layers: "Kernel patches").
 - **No stack protector, no zeroing of local variables** (`# CONFIG_STACKPROTECTOR is not set`,
   `CONFIG_INIT_STACK_NONE=y` in the fragment, since 2026-11-21): every function of the kernel
   paid for them, the tick's too. The boot -8.5%, an exec of busybox -3.4%, a `dd` -2.6%,
@@ -1256,9 +1273,11 @@ of memprobe from it 9.6 s and the first `ls /mnt/sd/VUX9K` 3.2 s (the emulator 3
 patches/0004-mmc-spi-token-search.patch (16 bytes per message while it searches for the data
 token, "The SD card") halves a read-heavy command on the emulator's card with read waits, but
 on the board it changed little (2026-11-15, 63cd76b, the same card): memprobe's first exec
-8.4 s, the first `ls /mnt/sd/VUX9K` 3.4 s, the 256 KB `dd` 14.1 s. So this card doesn't make
-mmc_spi wait long for its tokens, and why its small reads are slower than the emulator's is
-still open. With 0004, the bitstream's load to the prompt 30.3 s (`linux` to `[LINUX]` 14.6 s,
+8.4 s, the first `ls /mnt/sd/VUX9K` 3.4 s, the 256 KB `dd` 14.1 s. That said nothing about
+the card's waits, which 0004 can't shorten (it makes each polled byte cheaper; a real card
+waits a time, not a number of bytes): the small reads were slow because of their number, vfat
+reading each directory's 32 KB cluster ahead, one request a sector (2026-11-21, patch 0005,
+"The SD card"). With 0004, the bitstream's load to the prompt 30.3 s (`linux` to `[LINUX]` 14.6 s,
 `[LINUX]` to the prompt 14.8 s); each card busybox's first exec 3.1-5.0 s (bbcalc 3.1, bbsort
 3.4, bbsed 3.6, bbedit 3.8, bbfiles 4.4, bbawk 4.7, bbgrep 5.0); the two pipes 2.6 s (with `{ }`)
 and 1.8 s; vi's screen 1.0 s. `hw_linux.py`'s `[TIME]` lines give these: each command, each of

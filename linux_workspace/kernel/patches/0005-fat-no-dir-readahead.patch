@@ -1,0 +1,55 @@
+From: VUX9K
+Subject: [PATCH] fat: no readahead of a directory's cluster
+
+fat_dir_readahead reads a directory's whole cluster ahead when its first
+sector is read, one buffer head at a time. On this tree's card (polled SPI,
+every sector ~11 ms of CPU) a 32 KB cluster is 64 single-sector requests,
+~1 s, even for a lookup whose entry is in the first sector: the boot's
+lookups on the card took ~10 s of them. Without it a lookup reads the
+sectors it scans and no more. This tree's own patch, not sent upstream
+(docs/agents/linux.md, "Kernel patches").
+
+---
+diff --git a/fs/fat/dir.c b/fs/fat/dir.c
+index 35bdb62..957a720 100644
+--- a/fs/fat/dir.c
++++ b/fs/fat/dir.c
+@@ -48,29 +48,6 @@ static inline loff_t fat_make_i_pos(struct super_block *sb,
+ 		| (de - (struct msdos_dir_entry *)bh->b_data);
+ }
+ 
+-static inline void fat_dir_readahead(struct inode *dir, sector_t iblock,
+-				     sector_t phys)
+-{
+-	struct super_block *sb = dir->i_sb;
+-	struct msdos_sb_info *sbi = MSDOS_SB(sb);
+-	struct buffer_head *bh;
+-	int sec;
+-
+-	/* This is not a first sector of cluster, or sec_per_clus == 1 */
+-	if ((iblock & (sbi->sec_per_clus - 1)) || sbi->sec_per_clus == 1)
+-		return;
+-	/* root dir of FAT12/FAT16 */
+-	if (!is_fat32(sbi) && (dir->i_ino == MSDOS_ROOT_INO))
+-		return;
+-
+-	bh = sb_find_get_block(sb, phys);
+-	if (bh == NULL || !buffer_uptodate(bh)) {
+-		for (sec = 0; sec < sbi->sec_per_clus; sec++)
+-			sb_breadahead(sb, phys + sec);
+-	}
+-	brelse(bh);
+-}
+-
+ /* Returns the inode number of the directory entry at offset pos. If bh is
+    non-NULL, it is brelse'd before. Pos is incremented. The buffer header is
+    returned in bh.
+@@ -97,8 +74,6 @@ next:
+ 	if (err || !phys)
+ 		return -1;	/* beyond EOF or error */
+ 
+-	fat_dir_readahead(dir, iblock, phys);
+-
+ 	*bh = sb_bread(sb, phys);
+ 	if (*bh == NULL) {
+ 		fat_msg_ratelimit(sb, KERN_ERR,

@@ -194,6 +194,9 @@ READ_WAITS = (13, 14, 15, 0, 1, 29, 30, 31, 46, 7)
 # On that card, past the partition: REF_SECTORS of random data a dd copies through Linux to
 # as many sectors after them, which the test compares with the original
 REF_SECTORS = 512
+# A card formatted as SD cards are, the board's too: 32 KB clusters (64 sectors), on 32 MB
+LARGE_CLUSTER_SECTORS = 64
+LARGE_CARD_SECTORS = 65536
 
 
 @dataclass
@@ -220,13 +223,15 @@ def card_programs() -> dict[str, bytes]:
     return progs
 
 
-def card(image: bytes, dtb: bytes, without: tuple[str, ...] = ()) -> bytes:
+def card(
+    image: bytes, dtb: bytes, without: tuple[str, ...] = (), sectors: int = CARD_SECTORS, cluster_sectors: int = 1
+) -> bytes:
     """The card both boot paths have in the socket (the kernel mounts it): the second stage,
     the Image and device tree where its `linux` looks for them, and the programs for the card
     (but those in without)."""
     files = {"VUX9K/STAGE2.BIN": s1_env.stage2(), "VUX9K/LINUX/Image": image, "VUX9K/LINUX/vux9k.dtb": dtb}
     progs = {k: v for k, v in card_programs().items() if k not in without}
-    return vux_tool.build_fat32_image(files | progs, part_sectors=CARD_SECTORS)
+    return vux_tool.build_fat32_image(files | progs, part_sectors=sectors, cluster_sectors=cluster_sectors)
 
 
 def boot_direct(image: bytes, dtb: bytes, sd: bytes | None = None, how: str = "load_linux", **faults) -> Booted:
@@ -1263,6 +1268,25 @@ def test_paste(linux):
     dropped, whole = paste(linux, vux_tool.Pacer())
     PASTE[f"{linux.how}: monitor's pacing"] = f"{dropped} of {size} B dropped, {whole} of {n} lines whole"
     assert dropped == 0 and whole == n, PASTE
+
+
+def test_card_of_32_kb_clusters():
+    """A boot (load_linux) with a card of 32 KB clusters, as SD cards are formatted: vfat reads
+    of a directory only the sectors a lookup or a listing scans
+    (patches/0005-fat-no-dir-readahead.patch), so the boot's single-block reads (CMD17) are
+    fewer than one cluster has sectors. Upstream's fat_dir_readahead read each directory's
+    whole cluster when its first sector was read, one CMD17 a sector: 456 at the board's boot,
+    ~10 s of it (docs/agents/linux.md, "The SD card"). The card's other tests use one-sector
+    clusters, where that readahead never runs."""
+    image, dtb = linux_files()
+    sd = card(image, dtb, sectors=LARGE_CARD_SECTORS, cluster_sectors=LARGE_CLUSTER_SECTORS)
+    linux = boot_direct(image, dtb, sd=sd, how="32 KB clusters")
+    assert not linux_checks.missing(linux.boot, linux_checks.BOOT_LINES), linux.boot[-2000:]
+    reads = sum(1 for cmd, _ in linux.soc.sd_commands if cmd == 17)
+    print(f"[INFO] 32 KB clusters: the boot's CMD17 reads {reads}")
+    assert reads < LARGE_CLUSTER_SECTORS, reads
+    out = command(linux, "ls /mnt/sd/VUX9K")
+    assert not linux_checks.missing(out, linux_checks.BASE_COMMANDS["ls /mnt/sd/VUX9K"]), out
 
 
 def test_card_with_read_waits():
