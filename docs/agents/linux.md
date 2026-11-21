@@ -199,8 +199,8 @@ small, and prefer an upstream driver and binding where one fits (the UART is ups
   2026-11; the second stage reads at ~100): a profile of a `dd` from the card put ~27% in the
   driver's byte loop (48 cycles a byte are the wire at 3 MHz), ~16% in the SPI core (mmc_spi
   sent several one-byte messages per block, e.g. its token search, before patch 0004), ~6% in
-  the CRC16 and ~32% in the timer tick and the scheduler, which take ~23% of the CPU even when
-  it is idle (one HZ 100 tick is ~40k cycles here). The block device's readahead (128 KB) also reads past what a
+  the CRC16 and ~32% in the timer tick and the scheduler, which take ~22% of the CPU even when
+  it is idle (one HZ 100 tick is ~40k cycles here; "The timer tick"). The block device's readahead (128 KB) also reads past what a
   short sequential read asks for: a 256 KB `dd` read 496 KB.
 - **What the block layer costs in RAM** (2026-11, the emulator; SLUB_TINY has no slabinfo, so
   the slab pages were counted per cache by reading `mem_map` and `slab_caches` from the
@@ -983,8 +983,10 @@ each use** (package `vux9k-bbtools`, `linux_workspace/userland/bbtools/`), in
   The price is the unused rest of each block while the mapping lives, up to just under half of
   it: busybox's exec ~24 KB of 256 KB, MPY's 9 pages of 128, but a malloc that is a page past a
   power of two (likely MPY's first heap area: 64 KB and malloc's header) holds a block twice its size.
-  After the boot the emulator still shows `6:4 7:1 8:1` through the second stage and `6:5 7:1
-  8:1` from `load_linux`, MemFree 3,044 and 3,068 kB (4ac3b64; 3,060 kB before).
+  After the boot the emulator showed `6:4 7:1 8:1` through the second stage and `6:5 7:1
+  8:1` from `load_linux`, MemFree 3,044 and 3,068 kB (4ac3b64; 3,060 kB before); with the kernel
+  without stack protector ("The timer tick") `6:2 7:2 8:1` on both, MemFree 3,128 and 3,104 kB
+  (2026-11-21).
 - **Once broken, an order-7 block mostly stays broken, and no reclaim brings it back.** Walks
   of `mem_map` on the emulator (2026-11-16) found an order-7 block free right after the boot;
   after a long session every pageblock not reserved (512 KB: `pageblock_order` is 7 here, so a
@@ -1200,6 +1202,49 @@ each use** (package `vux9k-bbtools`, `linux_workspace/userland/bbtools/`), in
   with arguments, one of them with a space and quotes, one that writes `led5` through the LED
   class, one that grows the heap), then the REPL (`MPY_REPL*`: `python` alone, `1+1`, Ctrl-D
   back to the shell).
+
+## The timer tick
+
+- **An idle shell is ~22% busy** (2026-11-21, the emulator, `load_linux`, sysmon stopped; ~26%
+  with init's sysmon): the HZ 100 tick and what runs on it, ~40k cycles every 10 ms. A PC
+  profile shows no hot spot: dozens of functions of 0.3-1.3% each (timekeeping's
+  `__timekeeping_advance` and the shadow's `__memcpy`, the timer softirq with liteuart's poll,
+  the hrtimer queues, posix CPU timers, the scheduler's tick and load averages, the interrupt's
+  randomness), at a CPI of ~3 in the idle window.
+- **The tick stays periodic at HZ 100, and no setting makes it cheap** (the A/B of 2026-11-21 on the
+  emulator, one kernel per setting, the same boot and commands each time; the emulator is
+  deterministic, two runs gave the same cycles):
+  - HZ 100 is the lowest the kernel offers (100/250/300/1000).
+  - `NO_HZ_IDLE` made everything slower (the boot +4.9%, a `dd` from the card +5.8%): liteuart
+    polls on a timer every jiffy (`uart_poll_timeout` gives 1 at 115200 baud with its 16-byte
+    FIFO), so the tick never stops, and nohz's entries and exits come on top. Polling less often
+    would overrun the 32-byte RX FIFO ("vuxlink", "Text tools and vi").
+  - `HIGH_RES_TIMERS` made the boot 3.3 times as long (the tick through hrtimer emulation).
+  - `-O2` instead of `-Os` (`CC_OPTIMIZE_FOR_SIZE`, upstream's nommu defconfig) took the
+    idle shell to 19.3% and the boot -21%, commands -11 to -22%, but the kernel's text grew by
+    527 KB and MemFree after the boot fell by 504 kB (no order-8 block left): not taken (the
+    user's decision, 2026-11-21).
+  - `POSIX_TIMERS` off (no `run_posix_cpu_timers` on the tick) would take `setitimer`, which
+    init's `alarm` needs; `RANDOMIZE_KSTACK_OFFSET` and `DEBUG_MISC` off changed nothing beyond
+    noise. A cheaper tick would need patches to the timekeeping or scheduler core, which this
+    tree doesn't carry (only drivers: "Kernel patches").
+- **No stack protector, no zeroing of local variables** (`# CONFIG_STACKPROTECTOR is not set`,
+  `CONFIG_INIT_STACK_NONE=y` in the fragment, since 2026-11-21): every function of the kernel
+  paid for them, the tick's too. The boot -8.5%, an exec of busybox -3.4%, a `dd` -2.6%,
+  bc_clone_py's self-test -4.5%; the Image 107 KB smaller (3,562,700 B) and MemFree after the
+  boot from `load_linux` 2,996 -> 3,104 kB (`6:4 7:1 8:1` -> `6:2 7:2 8:1`; through the second
+  stage 3,128 kB, the same blocks: `make test-linux-emu`'s memory table, "Memory budget"). They guard against stack overflows an attacker drives, which this system's one user,
+  equivalent to root ("Users and root"), with no network, doesn't have.
+- **`sim/emu/kprofile.py` profiles the kernel on the emulator**: the PC sampled every 997 cycles
+  (`Soc.run` and `Soc.pc`), named by make linux's `build/linux/System.map` (the kernel has no
+  kallsyms; it is linked at 0 and runs at `kprofile.LOAD_ADDR`, the PSRAM's start); a PC outside
+  the kernel's text is a process's (`USER`), and the emulator's WFI does nothing, so idle time is
+  the idle loop's functions (`IDLE`). `test_linux.py`'s `test_sysmon` profiles its idle window (init's sysmon
+  running) on each boot path and `test_record_measurements` prints its busy share and top functions. To
+  profile a command: `kprofile.profile(soc, symbols, cycles)` after typing it, or sample with
+  `soc.run_until_tx(prompt, kprofile.EVERY, start)` until its prompt. `NO_HZ_IDLE` runs idle
+  functions outside `IDLE`, so its busy share reads high: compare such kernels by a workload's
+  cycles.
 
 ## Speed (2026-11-01, emulator; 2026-11-11, 2026-11-14 and 2026-11-15, the board)
 
