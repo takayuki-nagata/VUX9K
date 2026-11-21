@@ -1278,7 +1278,7 @@ each use** (package `vux9k-bbtools`, `linux_workspace/userland/bbtools/`), in
     **On the board it stopped the tick and was still slower** (2026-11-22, v0.4.0's bitstream,
     3 boots of each kernel, the same card): the timer's interrupts in an idle shell 100/s ->
     22/s with sysmon, 12/s without, but `[LINUX]` to the prompt 14.4 -> 14.9 s, hw_linux's 88
-    boot commands 189 -> 203 s (+7.3%; the short ones most, `cat`/`ls` +14-24%, the bc self-test
+    boot commands 188.9 -> 202.6 s (+7.3%; the short ones most, `cat`/`ls` +14-24%, the bc self-test
     +5.5%), a 256 KB `dd` +4%, MemFree -48 kB; linux-put/get, the pastes and the reboot the same.
     /proc/stat's idle can't decide it: the periodic tick samples it at the tick (its own time
     counted as idle: ~5% busy on the board against kprofile's ~18% on the emulator), nohz
