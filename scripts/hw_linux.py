@@ -59,7 +59,6 @@ from test_hardware import (  # noqa: E402
     DIST_FILES,
     find_loader,
     load_bitstream,
-    mkdir_p,
     reopen_port,
     usb_hub_neighbours,
 )
@@ -161,14 +160,12 @@ def type_line(ser, line: str) -> None:
 def put_files(ser, files: dict[str, bytes], times: dict[str, float]) -> None:
     """At the second stage's prompt: the kernel's files onto the card in \\VUX9K\\LINUX\\, the
     programs in its BIN\\."""
-    mkdir_p(ser, "VUX9K")
-    mkdir_p(ser, CARD_LINUX)
-    if any(path.startswith(CARD_BIN + "/") for path in files):
-        mkdir_p(ser, CARD_BIN)
-    for path, data in files.items():
-        t = time.monotonic()
-        print(vux_tool.put(ser, path, data, timeout=PUT_LINE_TIMEOUT))
-        times[f"put {os.path.basename(path)} ({len(data)} B)"] = time.monotonic() - t
+
+    def timed(path, data, secs):
+        times[f"put {os.path.basename(path)} ({len(data)} B)"] = secs
+
+    # Every file, the same on the card or not: what the run boots is what it put
+    vux_tool.put_files(vux_tool.S2Card(ser, put_timeout=PUT_LINE_TIMEOUT), files, force=True, on_put=timed)
 
 
 def banner(image: bytes) -> str | None:

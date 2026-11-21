@@ -85,8 +85,8 @@ def test_installs_carry_the_test_versions():
 
 def test_ls_and_hello_parsing():
     out = "SUB          <DIR>\nDATA.TXT          792\nLONGNA~1.TXT        3  Long name.txt\n"
-    assert test_hardware.ls_entries(out) == {"SUB": None, "DATA.TXT": 792, "LONGNA~1.TXT": 3}
-    assert test_hardware.ls_entries("") == {}
+    assert test_hardware.vux_tool.ls_entries(out) == {"SUB": None, "DATA.TXT": 792, "LONGNA~1.TXT": 3}
+    assert test_hardware.vux_tool.ls_entries("") == {}
     assert test_hardware.hello_regs("[HELLO] a0=0x00000000 a1=0x00002000 a2=0x00000002\n") == (0, 0x2000, 2)
     assert test_hardware.hello_regs("[S2] a0=0x00000000 a1=0x00002000 a2=0x00000002") is None
 

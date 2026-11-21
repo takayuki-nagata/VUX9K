@@ -37,7 +37,6 @@ from test_hardware import (  # noqa: E402
     DIST_FILES,
     find_loader,
     load_bitstream,
-    mkdir_p,
     usb_hub_neighbours,
 )
 
@@ -99,7 +98,7 @@ def run(ser, image: bytes, size: int, count: int, chunk: int) -> bool:
         hint = vux_tool.garbled_hint(str(e))
         print(f"[FAIL] no second-stage prompt: {e}" + (f"\n       -> {hint}" if hint else ""))
         return False
-    mkdir_p(ser, CARD_APPS)
+    vux_tool.mkdir_p(ser, CARD_APPS)
     print(vux_tool.put(ser, f"{CARD_APPS}/IRQECHO.BIN", image, timeout=20.0))
     out = vux_tool.run_app(ser, f"{CARD_APPS}/IRQECHO.BIN")
     print(out[out.find("[RUN] ") :].splitlines()[0])

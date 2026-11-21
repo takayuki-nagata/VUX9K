@@ -162,16 +162,6 @@ def hello_regs(text):
     return tuple(int(g, 16) for g in m.groups()) if m else None
 
 
-def ls_entries(out):
-    """{name: size, or None for a directory} of the second stage's `ls` lines."""
-    entries = {}
-    for line in out.splitlines():
-        name, col = line[:13].strip(), line[13:23].strip()
-        if name:
-            entries[name] = None if col == "<DIR>" else int(col)
-    return entries
-
-
 def remove_tree(ser, path):
     """Remove path on the card (a file, or a directory with all it holds) with the second
     stage's rm/rmdir; nothing if it isn't there."""
@@ -181,7 +171,7 @@ def remove_tree(ser, path):
         if "not found" in str(e):
             return
         raise
-    entries = ls_entries(out)
+    entries = vux_tool.ls_entries(out)
     leaf = path.rstrip("/").rsplit("/", 1)[-1].upper()
     if list(entries) == [leaf] and entries[leaf] is not None:  # a file lists itself
         vux_tool.s2_cmd(ser, f"rm {path}", timeout=30.0)
@@ -192,15 +182,6 @@ def remove_tree(ser, path):
         else:
             vux_tool.s2_cmd(ser, f"rm {path}/{name}", timeout=30.0)
     vux_tool.s2_cmd(ser, f"rmdir {path}", timeout=30.0)
-
-
-def mkdir_p(ser, path):
-    """mkdir path on the card unless it exists."""
-    try:
-        vux_tool.s2_cmd(ser, f"mkdir {path}", timeout=30.0)
-    except vux_tool.S2Error as e:
-        if "exists" not in str(e):
-            raise
 
 
 def find_loader(name="openFPGALoader"):
@@ -376,7 +357,7 @@ def run_hardware_test_suite(port="auto", baud=115200, loader=None, reload=True):
     def put_and_run(app, put_timeout=20.0, run_timeout=30.0):
         """put apps[app] into \\VUX9K\\APPS\\ and `run` it: the [RUN] text."""
         vux_tool.enter_s2(ser)
-        mkdir_p(ser, CARD_APPS)
+        vux_tool.mkdir_p(ser, CARD_APPS)
         t0 = time.monotonic()
         vux_tool.put(ser, f"{CARD_APPS}/{app}", apps[app], timeout=put_timeout)
         t1 = time.monotonic()
@@ -537,12 +518,16 @@ def run_hardware_test_suite(port="auto", baud=115200, loader=None, reload=True):
             vux_tool.put(ser, data, text.encode(), timeout=20.0)
             expect(
                 "ls TEST",
-                ls_entries(vux_tool.s2_cmd(ser, f"ls {CARD_TEST}", timeout=30.0)),
+                vux_tool.ls_entries(vux_tool.s2_cmd(ser, f"ls {CARD_TEST}", timeout=30.0)),
                 {"DATA.TXT": len(text), "SUB": None},
             )
             expect("cat", vux_tool.s2_cmd(ser, f"cat {data}", timeout=30.0), text)
             vux_tool.s2_cmd(ser, f"mv {data} {sub}", timeout=30.0)
-            expect("ls TEST after mv", ls_entries(vux_tool.s2_cmd(ser, f"ls {CARD_TEST}", timeout=30.0)), {"SUB": None})
+            expect(
+                "ls TEST after mv",
+                vux_tool.ls_entries(vux_tool.s2_cmd(ser, f"ls {CARD_TEST}", timeout=30.0)),
+                {"SUB": None},
+            )
             expect("cat in SUB", vux_tool.s2_cmd(ser, f"cat {sub}/DATA.TXT", timeout=30.0), text)
             vux_tool.s2_cmd(ser, f"mv {sub}/DATA.TXT {CARD_TEST}", timeout=30.0)
             expect("ls SUB after mv back", vux_tool.s2_cmd(ser, f"ls {sub}", timeout=30.0), "")
@@ -550,7 +535,7 @@ def run_hardware_test_suite(port="auto", baud=115200, loader=None, reload=True):
             vux_tool.s2_cmd(ser, f"rm {data}", timeout=30.0)
             vux_tool.s2_cmd(ser, f"rmdir {sub}", timeout=30.0)
             vux_tool.s2_cmd(ser, f"rmdir {CARD_TEST}", timeout=30.0)
-            left = ls_entries(vux_tool.s2_cmd(ser, "ls VUX9K", timeout=30.0))
+            left = vux_tool.ls_entries(vux_tool.s2_cmd(ser, "ls VUX9K", timeout=30.0))
             ok = "TEST" not in left
             msg = f"{len(text)} B put, read back, moved and removed" if ok else f"TEST still there: {left}"
         except (vux_tool.UploadError, vux_tool.S2Error, TimeoutError) as e:

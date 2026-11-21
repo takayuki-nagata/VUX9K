@@ -9,7 +9,7 @@ For the two-stage boot on the Tang Nano 9K and its emulator:
 - VUX9 v4 files (mkv4) and FAT32 card images (mkfat),
 - the first stage's prompt: card report (sd-info), RAM boot of a second stage (run),
   and installing a second stage as \\VUX9K\\STAGE2.BIN (install-stage2),
-- the second stage's prompt: files on the card (ls, mkdir, put) and starting an application
+- the second stage's prompt: files on the card (ls, mkdir, put, put-tree) and starting an application
   (run-app),
 - Linux's shell on the board's console: its clock set from the host's (linux-time), files to
   and from it (linux-put, linux-get: vuxlink),
@@ -819,6 +819,114 @@ def put(ser, path, data, timeout=10.0):
     return next((ln for ln in text.splitlines() if ln.startswith("[PUT]")), text.strip())
 
 
+def ls_entries(out):
+    """{name: size, or None for a directory} of the second stage's `ls` lines."""
+    entries = {}
+    for line in out.splitlines():
+        name, col = line[:13].strip(), line[13:23].strip()
+        if name:
+            entries[name] = None if col == "<DIR>" else int(col)
+    return entries
+
+
+def mkdir_p(ser, path):
+    """At the second stage's prompt: mkdir path on the card, and each parent of it, unless
+    it exists."""
+    parts = [p for p in path.split("/") if p]
+    for i in range(1, len(parts) + 1):
+        try:
+            s2_cmd(ser, "mkdir " + "/".join(parts[:i]), timeout=30.0)
+        except S2Error as e:
+            if "exists" not in str(e):
+                raise
+
+
+class S2Card:
+    """put_files' view of the card through the second stage's prompt: card paths with /,
+    8.3 names (the card's are upper case)."""
+
+    def __init__(self, ser, put_timeout=30.0):
+        self.ser = ser
+        self.put_timeout = put_timeout
+        self.no_crc = False
+
+    @staticmethod
+    def key(name):
+        return name.upper()
+
+    def listdir(self, path):
+        """{NAME: size, or None for a directory} of the directory path ("" the root), None
+        when there is none."""
+        try:
+            out = s2_cmd(self.ser, f"ls {path}" if path else "ls", timeout=30.0)
+        except S2Error as e:
+            if "not found" in str(e):
+                return None
+            raise
+        entries = ls_entries(out)
+        leaf = path.rsplit("/", 1)[-1].upper()
+        if path and list(entries) == [leaf] and entries[leaf] is not None:  # a file lists itself
+            raise S2Error(f"[ERR] {path} is a file, not a directory")
+        return entries
+
+    def mkdir_p(self, path):
+        mkdir_p(self.ser, path)
+
+    def crc(self, path):
+        """(CRC-32, size) of the card's file (the second stage's crc, v14 on), None when the
+        second stage has no crc."""
+        if self.no_crc:
+            return None
+        try:
+            out = s2_cmd(self.ser, f"crc {path}", timeout=120.0)
+        except S2Error as e:
+            if "unknown command" not in str(e):
+                raise
+            print("[INFO] this second stage has no crc (before v14): files of the same size are sent again")
+            self.no_crc = True
+            return None
+        m = re.search(r"\[CRC\] ([0-9A-F]{8}) (\d+)", out)
+        if not m:
+            raise S2Error(f"[ERR] crc {path}: {out.strip()!r}")
+        return int(m.group(1), 16), int(m.group(2))
+
+    def put(self, path, data):
+        return put(self.ser, path, data, timeout=self.put_timeout)
+
+
+def put_files(card, files, force=False, on_put=None):
+    """files ({path: data}, in the order given) onto card (S2Card, or LinuxCard on Linux's
+    shell): each directory they go in made first, a file whose size and CRC-32 the card's
+    already has skipped unless force, the others put. Prints a [PUT] or [SAME] line for each;
+    on_put(path, data, secs) after each put. Returns ([paths put], [paths skipped])."""
+    listed = {}
+    sent, same = [], []
+    for path, data in files.items():
+        parent, _, name = path.rpartition("/")
+        if parent not in listed:
+            entries = card.listdir(parent)
+            if entries is None:
+                card.mkdir_p(parent)
+                entries = {}
+            listed[parent] = entries
+        entries = listed[parent]
+        key = card.key(name)
+        if key in entries and entries[key] is None:
+            raise S2Error(f"[ERR] {path}: a directory on the card")
+        if not force and entries.get(key) == len(data):
+            got = card.crc(path)
+            if got == (binascii.crc32(data) & 0xFFFFFFFF, len(data)):
+                print(f"[SAME] {path} ({len(data)} bytes)")
+                same.append(path)
+                continue
+        t = time.monotonic()
+        print(card.put(path, data))
+        sent.append(path)
+        if on_put:
+            on_put(path, data, time.monotonic() - t)
+    return sent, same
+
+
 def _start(ser, line, tag, timeout):
     """At the second stage's prompt: a command that starts something (`run`, `linux`).
     Returns the text read up to and including the line starting with tag, and whatever
@@ -1503,6 +1611,65 @@ def cmd_put(args):
         ser.close()
 
 
+def tree_files(src, dest="", short_names=True):
+    """Every file below the host's directory src as ({path under dest, with /: data}, [its
+    directories with no files]), in name order, parents first. With short_names, exits
+    naming each path that has a part which isn't an 8.3 name (before anything is written)."""
+    if not os.path.isdir(src):
+        sys.exit(f"put-tree: {src} is not a directory")
+    dest = "/".join(p for p in re.split(r"[/\\]", dest) if p)
+    files, empty, bad = {}, [], []
+    for root, dirs, names in os.walk(src):
+        dirs.sort()
+        rel = os.path.relpath(root, src)
+        parts = [] if rel == "." else rel.split(os.sep)
+        here = "/".join([dest, *parts] if dest else parts)
+        if not names and not dirs and here:
+            empty.append(here)
+        for name in sorted(names):
+            path = f"{here}/{name}" if here else name
+            if short_names:
+                for part in path.split("/"):
+                    try:
+                        fat_short_name(part)
+                    except ValueError:
+                        bad.append(path)
+                        break
+            with open(os.path.join(root, name), "rb") as f:
+                files[path] = f.read()
+    if bad:
+        sys.exit("put-tree: not 8.3 names (nothing was written):\n  " + "\n  ".join(bad))
+    return files, empty
+
+
+def put_tree(card, files, empty=(), force=False):
+    """put_files of tree_files' files onto card, its empty directories made, and a summary line."""
+    t = time.monotonic()
+    sent, same = put_files(card, files, force=force)
+    for path in empty:
+        card.mkdir_p(path)
+    nbytes = sum(len(files[p]) for p in sent)
+    print(f"[TREE] {len(sent)} put ({nbytes} bytes), {len(same)} the same, {time.monotonic() - t:.1f} s")
+    return sent, same
+
+
+# The second stage is installed (checked, through .NEW and .OLD), never put
+PUT_TREE_INSTALLED = "VUX9K/STAGE2.BIN"
+
+
+def cmd_put_tree(args):
+    files, empty = tree_files(args.src, args.dest)
+    for path in [p for p in files if p.upper() == PUT_TREE_INSTALLED]:
+        del files[path]
+        print(f"[SKIP] {path}: install-stage2 installs the second stage")
+    ser = open_port(args.port, baudrate=args.baud)
+    try:
+        enter_s2(ser)
+        put_tree(S2Card(ser), files, empty, force=args.force)
+    finally:
+        ser.close()
+
+
 def cmd_run_app(args):
     ser = open_port(args.port, baudrate=args.baud)
     try:
@@ -1636,6 +1803,17 @@ def main():
     sub_put = subparsers.add_parser("put", help="Write a file to the card (second stage's put)")
     sub_put.add_argument("file", help="File to send")
     sub_put.add_argument("path", help="Where on the card (8.3 names, e.g. VUX9K/APPS/HELLO.BIN)")
+    sub_tree = subparsers.add_parser(
+        "put-tree",
+        help="Write a directory's files to the card (the second stage's put; those the same on the card are skipped)",
+        description="Every file below SRC goes to DEST on the card (8.3 names), the directories made as "
+        "needed. A file whose size and CRC-32 the card's already has is skipped (the second stage's crc, "
+        "v14 on; an older one sends every file). Files only on the card are left as they are; "
+        "\\VUX9K\\STAGE2.BIN is left to install-stage2.",
+    )
+    sub_tree.add_argument("src", help="the host's directory (e.g. a dist's sd, a kernel's VUX9K)")
+    sub_tree.add_argument("dest", nargs="?", default="", help="directory on the card (default: the root)")
+    sub_tree.add_argument("--force", action="store_true", help="put every file, also those the same on the card")
     sub_runapp = subparsers.add_parser("run-app", help="Start a v4 file on the card (second stage's run)")
     sub_runapp.add_argument("path", help="v4 file on the card (e.g. VUX9K/APPS/HELLO.BIN)")
     sub_runapp.add_argument(
@@ -1734,6 +1912,8 @@ def _dispatch(args):
         cmd_mkdir(args)
     elif args.command == "put":
         cmd_put(args)
+    elif args.command == "put-tree":
+        cmd_put_tree(args)
     elif args.command == "run-app":
         cmd_run_app(args)
     elif args.command == "linux":
