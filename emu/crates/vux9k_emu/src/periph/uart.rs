@@ -7,9 +7,11 @@
 //! decoded on addr[7:2], repeating every 256 bytes, byte enables not looked at): 0x00 RXTX
 //! (a read pops RX, a write pushes TX), 0x04 TXFULL, 0x08 RXEMPTY, 0x0C EV_STATUS (bit 0
 //! TX = TX FIFO not full, bit 1 RX = RX FIFO not empty), 0x10 EV_PENDING (EV_STATUS while
-//! EV_ENABLE is 0, EV_STATUS & EV_ENABLE otherwise: Linux's polled liteuart never enables
-//! anything and reads the levels there, Zephyr's uart_console ISR loops while it shows an
-//! event and needs a disabled one hidden), 0x14 EV_ENABLE (2 bits; reset 0, and 0 again at
+//! EV_ENABLE is 0, EV_STATUS & EV_ENABLE otherwise: Linux's liteuart without an interrupt
+//! (upstream's, before linux_workspace's patch 0006) never enables anything and polls the
+//! levels there; on its interrupt (0006) it enables RX, and TX while it has bytes to send,
+//! and its ISR reads EV_PENDING masked by what it enabled; Zephyr's uart_console ISR loops
+//! while it shows an event and needs a disabled one hidden), 0x14 EV_ENABLE (2 bits; reset 0, and 0 again at
 //! the CPU's soft reset, `soft_reset`), 0x18 TXEMPTY (the TX FIFO is empty), 0x1C RXFULL; the rest read 0 and
 //! ignore writes. The events are levels, not latched: EV_PENDING ignores writes, and the
 //! machine external interrupt is `EV_STATUS & EV_ENABLE != 0` (`irq`). A byte that arrives
