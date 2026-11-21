@@ -43,10 +43,10 @@ index ab33ccc..2b4593c 100644
  obj-$(CONFIG_IMX_IRQSTEER)		+= irq-imx-irqsteer.o
 diff --git a/drivers/irqchip/irq-vux9k-meip.c b/drivers/irqchip/irq-vux9k-meip.c
 new file mode 100644
-index 0000000..da23964
+index 0000000..a666473
 --- /dev/null
 +++ b/drivers/irqchip/irq-vux9k-meip.c
-@@ -0,0 +1,78 @@
+@@ -0,0 +1,83 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * VUX9K machine external interrupt
@@ -90,13 +90,18 @@ index 0000000..da23964
 +	struct irq_chip *chip = irq_desc_get_chip(desc);
 +
 +	chained_irq_enter(chip, desc);
-+	generic_handle_domain_irq(vux9k_meip_domain, 0);
++	if (generic_handle_domain_irq(vux9k_meip_domain, 0)) {
++		/* MEIP with no handler mapped yet: a level that would come back at once */
++		csr_clear(CSR_IE, IE_EIE);
++		pr_warn_ratelimited("vux9k-meip: interrupt with no handler, masked\n");
++	}
 +	chained_irq_exit(chip, desc);
 +}
 +
 +static int vux9k_meip_map(struct irq_domain *d, unsigned int irq, irq_hw_number_t hwirq)
 +{
 +	irq_set_chip_and_handler(irq, &vux9k_meip_chip, handle_level_irq);
++	irq_set_status_flags(irq, IRQ_LEVEL);
 +	irq_set_noprobe(irq);
 +	return 0;
 +}

@@ -124,7 +124,11 @@ stage's `linux` does (`fw_common::linux`). Index and the rules that apply everyw
   clearing `mie.MEIE`; the UART's node names it (`interrupt-parent`, `interrupts = <0>`), and
   liteuart, unchanged, enables RX in EV_ENABLE and TX while it has something to send. Its line
   in `/proc/interrupts` is `vux9k-meip 0 ... liteuart` (`test_linux.py`'s
-  `test_uart_on_its_interrupt`, `linux_checks.interrupt_count`).
+  `test_uart_on_its_interrupt`, `linux_checks.interrupt_count`). The node also names
+  `interrupt-parent`: `of_irq_init` orders the controllers by it, not by
+  `interrupts-extended`. Zephyr's board has a node of the same compatible with two cells (a
+  priority, zephyr.md), a binding of its own: the two device trees are separate. A MEIP
+  with no handler mapped masks `mie.MEIE` and warns, rather than coming back at once.
   - **The poll it replaced ran every 20 ms, not every jiffy**: `liteuart_timer` re-arms with
     `jiffies + uart_poll_timeout` (1) from its callback, when the timer wheel's clock has
     already passed the jiffy, and the wheel rounds a level-0 expiry up a jiffy so that no timer
@@ -217,7 +221,7 @@ small, and prefer an upstream driver and binding where one fits (the UART is ups
   2026-11; the second stage reads at ~100): a profile of a `dd` from the card put ~27% in the
   driver's byte loop (48 cycles a byte are the wire at 3 MHz), ~16% in the SPI core (mmc_spi
   sent several one-byte messages per block, e.g. its token search, before patch 0004), ~6% in
-  the CRC16 and ~32% in the timer tick and the scheduler, which take ~22% of the CPU even when
+  the CRC16 and ~32% in the timer tick and the scheduler, which take ~22% of the CPU (~18% since patch 0006: "The timer tick") even when
   it is idle (one HZ 100 tick is ~40k cycles here; "The timer tick"). The block device's readahead (128 KB) also reads past what a
   short sequential read asks for: a 256 KB `dd` read 496 KB.
 - **vfat reads no directory ahead** (patches/0005-fat-no-dir-readahead.patch): upstream's

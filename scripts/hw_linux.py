@@ -122,7 +122,7 @@ ECHO_TIMEOUT = 10.0
 CANCEL_LINE = b"\x03"
 # type_line's gap from one chunk to the next, for the line after a paste
 SEND_GAP_S = 0.02
-# The driver's next polls of a paste's last bytes (HZ 100) before PASTE_DONE is typed
+# Time for the driver to take a paste's last bytes before PASTE_DONE is typed
 PASTE_SETTLE_S = 0.1
 
 
@@ -627,7 +627,7 @@ def cut(ser, image: bytes, times: dict[str, float], emulator: bool, load) -> tup
 def paste(ser, pacer: vux_tool.Pacer | None) -> int:
     """linux_checks.PASTE_LINES at the shell in one write (pacer None: back to back at 115200
     baud from the bridge) or as vux_tool.py's monitor sends them (its Pacer on the host's
-    clock), then PASTE_DONE once the driver has polled their last bytes: how many lines'
+    clock), then PASTE_DONE once the driver has taken their last bytes: how many lines'
     output came through whole (the board counts no dropped bytes, as the emulator does). After
     cleanup: the shell is in / (PROMPT_AT_ROOT)."""
     data = "".join(f"{line}\n" for line in linux_checks.PASTE_LINES).encode()

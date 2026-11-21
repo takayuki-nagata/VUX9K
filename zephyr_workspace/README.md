@@ -48,7 +48,7 @@ levels: RX while the 32-byte RX FIFO holds data, TX while the 32-byte TX FIFO ha
 a callback that has nothing more to send calls `uart_irq_tx_disable()`, or the interrupt
 comes back at once. Once EV_ENABLE isn't 0, EV_PENDING is EV_STATUS masked
 by it, so `uart_irq_is_pending()` sees only enabled events (with EV_ENABLE 0 it shows
-EV_STATUS, which Linux's liteuart polls without an interrupt). The driver names the interrupt with a priority cell, which the hart's
+EV_STATUS, which a liteuart without an interrupt polls). The driver names the interrupt with a priority cell, which the hart's
 `riscv,cpu-intc` doesn't have: the board's dts passes cause 11 through a two-cell node,
 `vux9k,meip-intc` (a binding with no driver). The UART has no error flags (a byte that
 arrives with the RX FIFO full is lost, a frame with a low stop bit is received), and the

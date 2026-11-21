@@ -47,6 +47,8 @@
 	 */
 	meip: interrupt-controller {
 		compatible = "vux9k,meip-intc";
+		/* For of_irq_init's order: it reads interrupt-parent, not interrupts-extended */
+		interrupt-parent = <&cpu0_intc>;
 		#address-cells = <0>;
 		#interrupt-cells = <1>;
 		interrupt-controller;

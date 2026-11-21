@@ -1137,7 +1137,7 @@ def test_vuxlink(linux, monkeypatch):
 # The UART's RX takes a 32-byte FIFO, which liteuart drained on a poll timer: re-armed with
 # jiffies + 1 from its callback, which the timer wheel rounds up a jiffy, so every 20 ms
 # (HZ 100). A put at linux-put's pacing filled it in a normal window, and a late poll dropped
-# a chunk's end (V8b, the board's 2 of 10). 16 bytes every 6 ms is more than a 20 ms poll
+# a chunk's end (the board: 2 puts of 10 and 3 of 20 failed, 2026-11-21). 16 bytes every 6 ms is more than a 20 ms poll
 # takes (three chunks a window) and far below what the interrupt does
 FAST_PUT_PACE = (16, 6)
 
