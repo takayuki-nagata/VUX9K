@@ -56,6 +56,7 @@ from typing import NoReturn
 import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "integration"))
+import kprofile  # noqa: E402
 import linux_checks  # noqa: E402
 import s1_env  # noqa: E402
 import test_fat_images  # noqa: E402
@@ -79,6 +80,8 @@ from vux9k import (  # noqa: E402
 
 LINUX_DIR = os.path.join(REPO_ROOT, "build", "linux")
 IMAGE = os.path.join(LINUX_DIR, "arch", "riscv", "boot", "Image")
+# The same build's symbols, which name the PCs of test_sysmon's idle profile (kprofile)
+SYSTEM_MAP = os.path.join(LINUX_DIR, "System.map")
 DTB = os.path.join(LINUX_DIR, "vux9k.dtb")
 # make linux-dist's tree of the same build, which scripts/hw_linux.py takes
 LINUX_DIST = os.path.join(REPO_ROOT, "build", "linux-dist")
@@ -115,6 +118,8 @@ MEMORY: dict[str, dict[str, str]] = {}
 # The CPU init's sysmon took over IDLE_S seconds of an idle shell, per boot path (%)
 SYSMON_CPU: dict[str, float] = {}
 IDLE_S = 10
+# test_sysmon's profile of an idle shell (init's sysmon running), per boot path (IDLE_S seconds)
+IDLE_PROFILE: dict[str, kprofile.Profile] = {}
 # What test_page_cache_reclaim saw, per boot path
 RECLAIM: dict[str, str] = {}
 # What test_paste saw, per boot path and way of sending
@@ -806,11 +811,16 @@ def test_sysmon(linux):
     """init's system monitor on the GPIO register's led1-led4 (soc.leds): its CPU over an idle
     shell, its bar under a busy loop of the shell's own (no exec), the button stepping its
     mode, started again after it is killed, then stopped (its LEDs dark) by SIGTERM and left
-    so. Its lines are on the console."""
+    so. Its lines are on the console. The idle window is also profiled (kprofile: the PC named
+    by make linux's System.map) for test_record_measurements; the idle loop must be seen in it,
+    or the map doesn't name this kernel's code."""
     soc = linux.soc
     pid = sysmon_pid(linux)
+    symbols = kprofile.KernelSymbols(SYSTEM_MAP)
     ticks = linux_checks.cpu_ticks(command(linux, f"cat /proc/{pid}/stat"))
-    soc.run(IDLE_S * CLK_HZ)
+    prof = kprofile.profile(soc, symbols, IDLE_S * CLK_HZ)
+    IDLE_PROFILE[linux.how] = prof
+    assert prof.share(kprofile.IDLE) > 0.5, prof.report()
     ticks = linux_checks.cpu_ticks(command(linux, f"cat /proc/{pid}/stat")) - ticks
     SYSMON_CPU[linux.how] = ticks / IDLE_S  # 100 ticks a second (HZ 100): % of the CPU
     idle = soc.leds & BAR
@@ -1889,7 +1899,7 @@ def test_board_script_with_emulator_stalls(tmp_path):
 
 def test_record_measurements(record_property, capsys):
     """Asserts nothing about speed: prints what the tests above measured (run last)."""
-    if not (MEASURED or MEMORY or SYSMON_CPU or RECLAIM or PASTE or LINK or PYLIB_BOOTS or LAUNCHER):
+    if not (MEASURED or MEMORY or SYSMON_CPU or IDLE_PROFILE or RECLAIM or PASTE or LINK or PYLIB_BOOTS or LAUNCHER):
         pytest.skip("nothing measured")
     with capsys.disabled():
         print(f"\nnoMMU Linux on the emulator (18 MHz: {CLK_HZ:,} cycles a second)")
@@ -1904,6 +1914,9 @@ def test_record_measurements(record_property, capsys):
         for how, pct in SYSMON_CPU.items():
             print(f"  {how}: sysmon's CPU over {IDLE_S} s of an idle shell: {pct:.1f}%")
             record_property(f"{how}: sysmon CPU", f"{pct:.1f}%")
+        for how, prof in IDLE_PROFILE.items():
+            print(f"  {how}: an idle shell over {IDLE_S} s: {prof.report(10)}")
+            record_property(f"{how}: idle busy", f"{100 * prof.busy:.1f}%")
         for how, text in RECLAIM.items():
             print(f"  {how}: sysmon's reclaim: {text}")
             record_property(f"{how}: reclaim", text)

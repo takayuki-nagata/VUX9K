@@ -8,6 +8,7 @@ paths:
   - "firmware/fw_common/src/linux.rs"
   - "sim/integration/linux_stub.py"
   - "emu/crates/vux9k_emu/src/profile.rs"
+  - "sim/emu/kprofile.py"
   - "emu/crates/vux9k_emu/src/csr.rs"
   - "emu/crates/vux9k_emu/src/periph/clint.rs"
   - "emu/crates/vux9k_emu/src/periph/uart.rs"
