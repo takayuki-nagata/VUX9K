@@ -11,11 +11,11 @@ publish = false
 [lib]
 crate-type = ["staticlib"]
 
-# The transfers are the firmware's (fw_common::upload, fw_common::download), by its path in
-# this repository: buildroot builds this crate where it is, not from its copy (Makefile,
-# CRATE_DIR)
+# The transfers are the firmware's (fw_common::upload, fw_common::download), and its CRC-32
+# (the table's, crc-table: sum reads whole files), by its path in this repository: buildroot
+# builds this crate where it is, not from its copy (Makefile, CRATE_DIR)
 [dependencies]
-fw_common = { path = "../../../firmware/fw_common", features = ["link"] }
+fw_common = { path = "../../../firmware/fw_common", features = ["link", "crc-table"] }
 
 [profile.release]
 opt-level = "s"

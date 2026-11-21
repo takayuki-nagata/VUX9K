@@ -16,6 +16,10 @@ fat-write = []
 # free_clusters, the launcher (launch) and the kernel loader (linux): what the second
 # stage's file manager needs (the first stage uses none of it)
 fat-full = ["fat-write"]
+# crc32_update from a 1 KB table rather than bit by bit, as fat-full has it (Linux's vuxlink;
+# not the first stage's, which must not grow). Not one of fat-full's: a feature more changes
+# the crate's symbol hashes, and with them the second stage's binary
+crc-table = []
 # fat::check: a check of the volume that streams its FAT, and its few repairs (Linux's card
 # checker; neither stage uses it)
 fat-check = []

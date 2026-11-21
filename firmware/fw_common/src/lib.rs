@@ -31,7 +31,7 @@ pub mod upload;
 /// CRC-32 (IEEE, reflected, poly 0xEDB88320) over `data`, continuing from `crc`.
 /// Start with 0xFFFF_FFFF and invert the result, as zlib/binascii.crc32 do.
 /// Bit by bit: the first stage's (small, and fast enough from the ROM).
-#[cfg(not(feature = "fat-full"))]
+#[cfg(not(any(feature = "fat-full", feature = "crc-table")))]
 pub fn crc32_update(data: &[u8], mut crc: u32) -> u32 {
     for &b in data {
         crc ^= b as u32;
@@ -47,7 +47,7 @@ pub fn crc32_update(data: &[u8], mut crc: u32) -> u32 {
 }
 
 /// The CRC-32 of each byte value, for `crc32_update` a byte at a time.
-#[cfg(feature = "fat-full")]
+#[cfg(any(feature = "fat-full", feature = "crc-table"))]
 const CRC_BYTES: [u32; 256] = {
     let mut t = [0u32; 256];
     let mut i = 0;
@@ -68,10 +68,11 @@ const CRC_BYTES: [u32; 256] = {
     t
 };
 
-/// CRC-32 as above, a byte at a time from a 1 KB table: the second stage's (feature
-/// `fat-full`), ~28 cycles a byte from the PSRAM where the 64-byte nibble table's took ~41
-/// (and the bitwise loop, before the caches, ~1,800); `run` checks every file it loads.
-#[cfg(feature = "fat-full")]
+/// CRC-32 as above, a byte at a time from a 1 KB table (feature `fat-full` or `crc-table`):
+/// the second stage's, ~28 cycles a byte from the PSRAM where the 64-byte nibble
+/// table's took ~41 (and the bitwise loop, before the caches, ~1,800), as `run` checks every
+/// file it loads; and Linux's vuxlink's (`sum`).
+#[cfg(any(feature = "fat-full", feature = "crc-table"))]
 pub fn crc32_update(data: &[u8], mut crc: u32) -> u32 {
     for &b in data {
         crc = (crc >> 8) ^ CRC_BYTES[((crc ^ b as u32) & 0xFF) as usize];

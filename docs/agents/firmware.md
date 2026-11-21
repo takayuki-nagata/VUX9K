@@ -128,7 +128,9 @@ binaries land in the single shared `firmware/target/riscv32im-unknown-none-elf/`
 - **`fw_common` code that only the second stage needs stays out of the first stage's
   build**: merely adding `launch` to `lib.rs` changed the first stage's binary (36 bytes), so
   it is behind `fat-full`, as is the table-driven `crc32_update` (the bitwise one, which the
-  first stage keeps, cost ~1,800 cycles a byte from the PSRAM). Check
+  first stage keeps, cost ~1,800 cycles a byte from the PSRAM; Linux's vuxlink gets the table
+  by `crc-table`, a feature of its own: made one of `fat-full`'s, it changed the second
+  stage's binary, the crate's symbol hashes being the features'). Check
   `build/firmware/firmware.hex` is unchanged after any `fw_common` change.
 - **Code in the PSRAM can be slow**: a fetch that misses the 16 KB instruction cache (8-word
   lines) waits ~49 cycles (~100 when it writes a dirty data line back first), a load or store that misses the 2 KB data cache (write-back, 8-word lines)

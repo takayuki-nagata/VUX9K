@@ -3,8 +3,8 @@
 
 // vuxlink's system calls (src/lib.rs is the program: uClibc has no Rust target, so the Rust
 // code is a no_std staticlib, built PIC as buildroot builds this C, linked into this
-// executable): the console raw and back, its bytes in and out, and the file. No stdio, no
-// malloc: see memprobe.
+// executable): the console raw and back, its bytes in and out, the file, and the tree list
+// walks. No stdio, no malloc: see memprobe (so no opendir, which mallocs its buffer).
 
 #include <errno.h>
 #include <fcntl.h>
@@ -203,6 +203,142 @@ int vux9k_read(unsigned char *p, size_t len) {
         len -= (size_t)n;
     }
     return 0;
+}
+
+// list and sum: what a path is, a directory's names and a file's bytes, for src/lib.rs's
+// Tree. A failure leaves its errno in err, which vux9k_why says
+static int err;
+
+// What p is: 0 nothing (ENOENT), 1 a file (its size in *size), 2 a directory, 3 something else
+// (a symlink when !follow, a device); -1 failed
+int vux9k_stat(const char *p, int follow, unsigned *size) {
+    struct stat st;
+    if ((follow ? stat(p, &st) : lstat(p, &st)) < 0) {
+        err = errno;
+        return errno == ENOENT ? 0 : -1;
+    }
+    if (S_ISDIR(st.st_mode))
+        return 2;
+    if (!S_ISREG(st.st_mode))
+        return 3;
+    if (st.st_size > 0xFFFFFFFFLL) {
+        err = EFBIG;
+        return -1;
+    }
+    *size = (unsigned)st.st_size;
+    return 1;
+}
+
+// The directories being listed, one open at each depth of the walk, read by getdents64 into one
+// buffer: it holds one depth's entries at a time (dents_depth), and a depth that reads again
+// after a deeper one had it seeks back to the entry after the last it handed out (its d_off,
+// as seekdir does) rather than keep a buffer for each depth
+#define DIR_DEPTH 16
+struct dent64 {
+    unsigned long long d_ino;
+    long long d_off;
+    unsigned short d_reclen;
+    unsigned char d_type;
+    char d_name[];
+};
+static int dir_fd[DIR_DEPTH];
+static long long dir_pos[DIR_DEPTH];
+static long long dents_buf[1024 / sizeof(long long)];
+static int dents_n, dents_at, dents_depth = -1;
+
+// The directory p opened at depth: 0, or -1
+int vux9k_dir_open(int depth, const char *p) {
+    if (depth < 0 || depth >= DIR_DEPTH) {
+        err = ELOOP;
+        return -1;
+    }
+    dir_fd[depth] = open(p, O_RDONLY | O_DIRECTORY);
+    if (dir_fd[depth] < 0) {
+        err = errno;
+        return -1;
+    }
+    dir_pos[depth] = 0;
+    if (dents_depth == depth)
+        dents_depth = -1;
+    return 0;
+}
+
+void vux9k_dir_close(int depth) {
+    if (depth < 0 || depth >= DIR_DEPTH)
+        return;
+    close(dir_fd[depth]);
+    if (dents_depth == depth)
+        dents_depth = -1;
+}
+
+// The next name in depth's directory, but . and .., into name (no NUL): its length, 0 at the
+// directory's end, -1 failed (a name longer than cap too)
+int vux9k_dir_next(int depth, unsigned char *name, size_t cap) {
+    char *buf = (char *)dents_buf;
+    if (depth < 0 || depth >= DIR_DEPTH) {
+        err = EBADF;
+        return -1;
+    }
+    for (;;) {
+        if (dents_depth != depth || dents_at == dents_n) {
+            if (dents_depth != depth && lseek(dir_fd[depth], dir_pos[depth], SEEK_SET) < 0) {
+                err = errno;
+                return -1;
+            }
+            long n = syscall(SYS_getdents64, dir_fd[depth], buf, sizeof dents_buf);
+            if (n < 0) {
+                err = errno;
+                dents_depth = -1;
+                return -1;
+            }
+            dents_depth = depth;
+            dents_n = (int)n;
+            dents_at = 0;
+            if (n == 0)
+                return 0;
+        }
+        struct dent64 *d = (struct dent64 *)(buf + dents_at);
+        dents_at += d->d_reclen;
+        dir_pos[depth] = d->d_off;
+        size_t len = strlen(d->d_name);
+        if ((len == 1 && d->d_name[0] == '.') ||
+            (len == 2 && d->d_name[0] == '.' && d->d_name[1] == '.'))
+            continue;
+        if (len > cap) {
+            err = ENAMETOOLONG;
+            return -1;
+        }
+        memcpy(name, d->d_name, len);
+        return (int)len;
+    }
+}
+
+// The file p opened for its bytes (vux9k_read_some): 0, or -1
+int vux9k_open_read(const char *p) {
+    fd = open(p, O_RDONLY);
+    if (fd < 0) {
+        err = errno;
+        return -1;
+    }
+    return 0;
+}
+
+// Up to len bytes of that file: how many, 0 at its end, -1 failed
+long vux9k_read_some(unsigned char *p, size_t len) {
+    for (;;) {
+        ssize_t n = read(fd, p, len);
+        if (n >= 0)
+            return (long)n;
+        if (errno != EINTR) {
+            err = errno;
+            return -1;
+        }
+    }
+}
+
+// Why the last of the calls above failed
+const char *vux9k_why(void) {
+    return strerror(err);
 }
 
 int main(int argc, char **argv) {

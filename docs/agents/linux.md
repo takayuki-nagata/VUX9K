@@ -453,7 +453,22 @@ second stage's `put`); `linux-get REMOTE [LOCAL]` types `vuxlink send REMOTE`, w
 (the stages, `fw_common`, `fw_drivers`)"). The monitor runs them, and `linux-time`, from its
 prefix key: Ctrl+] then `p`, `g` or `t` (`q` quits, Ctrl+] twice sends one to the board;
 `vux_tool.MonitorKeys`).
-- **The console is raw while vuxlink runs** (main.c's `cfmakeraw`: no echo, no line editing, no
+- **`list DIR` and `sum PATH` are for `vux_tool.py linux-put-tree SRC [DEST]`** (a host
+  directory into Linux's filesystem, the files whose size and CRC-32 already match skipped):
+  one listing of DEST's tree, then the CRC of a file the sizes don't tell apart. They leave the
+  console as it is (no raw mode: plain lines, CR LF on the wire) and write every line, `[ERR]`
+  too, to stdout, in order. `list` walks DIR depth first, a directory's line before its
+  contents, in the order getdents64 gives them (not sorted): `[D] RELPATH`, `[F] SIZE RELPATH`
+  (RELPATH below DIR, `/` between names; symlinks and devices left out), then `[OK] N` (N the
+  lines before it). `sum` writes `[SUM] CRC SIZE` (binascii.crc32's, 8 upper-case hex digits,
+  from fw_common's table: feature `crc-table`). A DIR or PATH that is missing is `[NONE]`,
+  exit 0; one that is not a directory (list) or not a file (sum), a path past main.c's 256-byte
+  buffer, a walk below 16 open directories (`MAX_DEPTH`, main.c's `DIR_DEPTH`), a name with a
+  line break or a failed system call is `[ERR] PATH: WHY`, exit 1, after the lines written
+  before it. main.c reads the directories with getdents64 into one 1 KB buffer (uClibc's
+  opendir mallocs): a directory that reads again after a deeper one had the buffer seeks back
+  to its last entry's `d_off`, as seekdir does.
+- **The console is raw while recv and send run** (main.c's `cfmakeraw`: no echo, no line editing, no
   signals from keys, LF out as it is), and the shell's again when it ends; every wait has
   transfer v2's 5 s (`BYTE_TIMEOUT_MS`), so a host that goes away leaves the shell after that.
   Ctrl+C can't stop it: keys are bytes of the transfer then.
@@ -488,7 +503,8 @@ prefix key: Ctrl+] then `p`, `g` or `t` (`q` quits, Ctrl+] twice sends one to th
   directory is refused before the transfer; an existing `PATH.part` is written over. An empty file is the shell's (`true >PATH`):
   transfer v2 takes 1 byte or more.
 - Tests: `fw_common`'s `tests/download.rs` (the device's bytes for the host's answers),
-  `make test-vuxlink-host` (vuxlink's glue: the console's writes, both ways on fake files),
+  `make test-vuxlink-host` (vuxlink's glue: the console's writes, both ways on fake files,
+  list's and sum's lines on a fake tree),
   `sim/emu/test_linux_link.py` (vux_tool's side on a model of the shell and vuxlink, with
   kernel lines spliced into lines, headers and blocks), `test_linux.py`'s `test_vuxlink` (both
   ways with the card's vuxlink, the RX FIFO's dropped count unchanged), the board's
