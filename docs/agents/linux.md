@@ -466,7 +466,9 @@ prefix key: Ctrl+] then `p`, `g` or `t` (`q` quits, Ctrl+] twice sends one to th
   received). On liteuart's poll timer, which ran every 20 ms, that was 2 to 3 puts of 20 on the
   board (2026-11-21); on its interrupt none of 20, and the emulator's FIFO was never full when
   a poll or an interrupt came (`test_uart_on_its_interrupt` puts at 16 bytes every 6 ms, which
-  the poll could not keep up with). The Image and MicroPython stay the second stage's `put`
+  the poll could not keep up with). The way back got faster too: liteuart sends on its TX
+  interrupt, not 32 bytes a poll, and a 4 KB linux-get took 1.7 s on the board instead of
+  3.8 s (`hw_linux.py`, 2026-11-21). The Image and MicroPython stay the second stage's `put`
   (~9 KB/s).
 - **The way back has a CRC per block and asks again**: the console is also the kernel's, and a
   kernel line (sysmon's `drop_caches` printk) can land inside what vuxlink writes. Each block
@@ -981,7 +983,8 @@ each use** (package `vux9k-bbtools`, `linux_workspace/userland/bbtools/`), in
   off for longer than that. That is the SoC, not a bug, so nothing to pin as xfail:
   `test_paste` sends 208 bytes (`linux_checks.PASTE_LINES`) back to back and only records how
   many were dropped (`Soc.uart_rx_dropped`) and how many lines ran, printed by
-  `test_record_measurements` (0 and 1 of the 208 B on the two boot paths, 2026-11-21; on the
+  `test_record_measurements` (0 and 1 of the 208 B on the two boot paths, 2026-11-21, and on
+  the board 8 of 8 lines whole; on the
   poll timer before patch 0006 it was 171-176, and the test wanted some dropped as its
   control: the emulator's count is held by its own tests and the lockstep program
   `uart_drop`), and asserts none lost as `vux_tool.py monitor` sends them (its `Pacer`: 16 bytes, 20 ms apart,
