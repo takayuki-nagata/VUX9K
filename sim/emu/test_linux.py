@@ -22,7 +22,8 @@ first and second stage to a second boot from the card, on which the rest runs, a
 paste at the shell, back to back (its dropped bytes recorded) and as vux_tool's monitor paces it (none).
 
 A third boot (load_linux) has a card that waits before every block it reads, as a real card
-does (test_card_with_read_waits). Four more (load_linux) boot cards that were not cleanly
+does (test_card_with_read_waits). Another (load_linux) has a card of 32 KB clusters, as SD
+cards are formatted (test_card_of_32_kb_clusters). Four more (load_linux) boot cards that were not cleanly
 unmounted, which init has the card's fatcheck check first: one with only the dirty bit set, one
 cut off in the middle of a write (taken from a running SoC), one with a cross-link
 (test_card_check_*). Three more (load_linux) boot cards without PYLIB.TAR and
@@ -1280,6 +1281,9 @@ def test_card_of_32_kb_clusters():
     clusters, where that readahead never runs."""
     image, dtb = linux_files()
     sd = card(image, dtb, sectors=LARGE_CARD_SECTORS, cluster_sectors=LARGE_CLUSTER_SECTORS)
+    # The partition's BPB (at LBA 2048) has the clusters asked for: with one sector the
+    # readahead never ran, and the count below would pass without the patch
+    assert sd[2048 * 512 + 13] == LARGE_CLUSTER_SECTORS, sd[2048 * 512 + 13]
     linux = boot_direct(image, dtb, sd=sd, how="32 KB clusters")
     assert not linux_checks.missing(linux.boot, linux_checks.BOOT_LINES), linux.boot[-2000:]
     reads = sum(1 for cmd, _ in linux.soc.sd_commands if cmd == 17)

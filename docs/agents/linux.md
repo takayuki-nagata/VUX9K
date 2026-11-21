@@ -209,15 +209,18 @@ small, and prefer an upstream driver and binding where one fits (the UART is ups
   through cost 64 requests of ~14 ms each on the board (~11 ms of it the CPU: the polled
   driver), even when the entry was in its first sector: the boot's lookups (the clock's file,
   the home) made 456 CMD17s, ~10 s, and an `ls` of a directory after a drop of the caches took
-  6 s (2026-11-21, a timing patch in mmc_spi on the board; the card's own wait was ~2.5 ms of
-  each request). Without it a lookup reads the sectors it scans: 17 CMD17s at the boot,
-  `[LINUX]` to the prompt 28.6 s -> 14.4 s, that `ls` 1.6-2.1 s; `dd` and fatcheck, which read
-  the block device, are unchanged. A readahead in a plug (one CMD18 per 16 blocks) was tried
-  too: it still reads the whole cluster (init from the mount to the shell 5.2 s, against 1.1 s
-  without readahead and 10.7 s with upstream's: the emulator on such a card). The tests' cards have one-sector clusters, where the readahead
-  never ran (`sec_per_clus == 1`), which is why the emulator didn't show it;
+  6 s (2026-11-21, the board's card with its clock file and home, b42e459's kernel with a
+  timing patch in mmc_spi and init's step times added; the card's own wait was ~2.5 ms of each
+  request). Without it a lookup reads the sectors it scans: 17 CMD17s at the boot, `[LINUX]`
+  to the prompt 28.6 s -> 14.4 s (b42e459's plain kernel: 28.1 s), that `ls` 1.6-2.1 s; `dd`
+  and fatcheck, which read the block device, are unchanged. A readahead in a plug (one CMD18
+  per 16 blocks) was tried too: it still reads the whole cluster (init from the mount to the
+  shell 5.2 s, against 1.1 s without readahead and 10.7 s with upstream's: the emulator on such
+  a card). The tests' cards have one-sector clusters, where the readahead never ran (`sec_per_clus == 1`), which is why the emulator didn't show it;
   `test_linux.py`'s `test_card_of_32_kb_clusters` boots a card of 32 KB clusters and wants
-  fewer CMD17s than a cluster has sectors.
+  fewer CMD17s than a cluster has sectors (10 on the emulator). The memory table ("Memory
+  budget") is unchanged: the Image 3,562,700 B (the kernel's padding took the smaller code),
+  MemFree after the boot 3,104 kB on both boot paths, `6:2 7:2 8:1` (2026-11-21, the emulator).
 - **What the block layer costs in RAM** (2026-11, the emulator; SLUB_TINY has no slabinfo, so
   the slab pages were counted per cache by reading `mem_map` and `slab_caches` from the
   emulator's PSRAM with `Soc.xmem_word`): kernel code 1,770K → 2,191K, Slab 368 →
@@ -1263,7 +1266,12 @@ each use** (package `vux9k-bbtools`, `linux_workspace/userland/bbtools/`), in
   functions outside `IDLE`, so its busy share reads high: compare such kernels by a workload's
   cycles.
 
-## Speed (2026-11-01, emulator; 2026-11-11, 2026-11-14 and 2026-11-15, the board)
+## Speed (2026-11-01, emulator; 2026-11-11, 2026-11-14, 2026-11-15 and 2026-11-21, the board)
+
+Since patch 0005 (2026-11-21, "The SD card"): `[LINUX]` to the prompt 14.4-14.5 s after a
+reboot (28.1 s before, on a card with the clock file, the home and the extracted PYLIB), the
+first `ls /mnt/sd/VUX9K` 1.1-1.2 s (3.3 s), memprobe's first exec 1.7-1.8 s, the 256 KB `dd`
+14.3-14.6 s (unchanged), `fatcheck -n` of the whole card 117 s (unchanged).
 
 With the SD card (2026-11-14, the board, 1bc6b3b's kernel, a 128 GB SDXC card): `linux` to
 `[LINUX]` (the 3.7 MB Image) 14.9 s, `[LINUX]` to the prompt 12.7 s (the emulator: 10.6 s; init
