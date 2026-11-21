@@ -295,7 +295,7 @@ def crc_line(data: bytes) -> str:
 
 
 # `crc` reads the file a sector at a time (Volume::for_each_sector) and runs the table's
-# CRC-32 over it: 128 cycles a byte measured (2026-11-22, 300 KB; `run`'s reads of runs of
+# CRC-32 over it: 128 cycles a byte on the emulator (2026-11-22, 300 KB; `run`'s reads of runs of
 # clusters into the PSRAM, then the CRC from there, took 103)
 CRC_CYCLES_PER_BYTE = 160
 

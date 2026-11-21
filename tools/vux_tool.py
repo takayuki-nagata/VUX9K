@@ -863,22 +863,22 @@ class S2Card:
             if "not found" in str(e):
                 return None
             raise
-        entries = ls_entries(out)
-        leaf = path.rsplit("/", 1)[-1].upper()
-        if path and list(entries) == [leaf] and entries[leaf] is not None:  # a file lists itself
-            raise S2Error(f"[ERR] {path} is a file, not a directory")
-        return entries
+        # A file lists itself (as a directory holding one file of its name would): put then
+        # refuses its path
+        return ls_entries(out)
 
     def mkdir_p(self, path):
         mkdir_p(self.ser, path)
 
-    def crc(self, path):
-        """(CRC-32, size) of the card's file (the second stage's crc, v14 on), None when the
-        second stage has no crc."""
+    def crc(self, path, size):
+        """(CRC-32, size) of the card's file of size bytes (the second stage's crc, v14 on), None
+        when the second stage has no crc."""
         if self.no_crc:
             return None
         try:
-            out = s2_cmd(self.ser, f"crc {path}", timeout=120.0)
+            # ~130 cycles a byte (the emulator; the second stage reads the card as for `linux`,
+            # whose time the board matched): a 3.6 MB Image ~26 s at 18 MHz
+            out = s2_cmd(self.ser, f"crc {path}", timeout=30.0 + size * 400 / 18e6)
         except S2Error as e:
             if "unknown command" not in str(e):
                 raise
@@ -914,7 +914,7 @@ def put_files(card, files, force=False, on_put=None):
         if key in entries and entries[key] is None:
             raise S2Error(f"[ERR] {path}: a directory on the card")
         if not force and entries.get(key) == len(data):
-            got = card.crc(path)
+            got = card.crc(path, len(data))
             if got == (binascii.crc32(data) & 0xFFFFFFFF, len(data)):
                 print(f"[SAME] {path} ({len(data)} bytes)")
                 same.append(path)
@@ -1208,7 +1208,10 @@ class LinuxCard:
 
     def __init__(self, ser, root, timeout=10.0):
         self.ser, self.timeout = ser, timeout
-        self.root = root.rstrip("/")
+        self.root = tree_dest(root, short_names=False)
+        if self.root in ("", "/"):
+            # vuxlink list would walk the shell's directory, or everything
+            raise LinkError("linux-put-tree: DEST must be a directory below / (e.g. the home's project)")
         self.tree = None
 
     @staticmethod
@@ -1218,7 +1221,8 @@ class LinuxCard:
     def _vuxlink(self, cmd, path, timeout):
         out = linux_run(self.ser, f"{VUXLINK} {cmd} {shlex.quote(path)}", timeout, f"vuxlink {cmd} {path}")
         # vuxlink's lines come through the tty's ONLCR (CR LF); a name may end in spaces
-        lines = [ln.rstrip("\r") for ln in out.splitlines() if ln.strip()]
+        # (split at LF only: vuxlink refuses names with CR or LF, not other line breaks)
+        lines = [ln.rstrip("\r") for ln in out.split("\n") if ln.strip()]
         bad = next((ln for ln in lines if ln.startswith("[ERR]") or _VUXLINK_FAILED.match(ln)), None)
         if bad:
             raise LinkError(f"vuxlink {cmd} {path}: {bad.strip()}")
@@ -1227,18 +1231,18 @@ class LinuxCard:
     def _list(self):
         """{directory: {name: size, or None for a directory}} below root, from vuxlink list."""
         tree: dict[str, dict[str, int | None]] = {}
-        lines = self._vuxlink("list", self.root or ".", 120.0)
+        lines = self._vuxlink("list", self.root, 120.0)
         if lines == ["[NONE]"]:
             return tree
         if not lines or not re.fullmatch(r"\[OK\] \d+", lines[-1].strip()):
-            raise LinkError(f"vuxlink list {self.root or '.'}: {lines[-1:]!r}")
+            raise LinkError(f"vuxlink list {self.root}: {lines[-1:]!r}")
         tree[self.root] = {}
         for ln in lines[:-1]:
             m = re.fullmatch(r"\[D\] (.+)|\[F\] (\d+) (.+)", ln)
             if not m:
                 raise LinkError(f"vuxlink list: {ln!r}")
             rel = m.group(1) or m.group(3)
-            path = f"{self.root}/{rel}" if self.root else rel
+            path = f"{self.root}/{rel}"
             parent, _, name = path.rpartition("/")
             tree.setdefault(parent, {})[name] = None if m.group(1) else int(m.group(2))
             if m.group(1):
@@ -1255,8 +1259,9 @@ class LinuxCard:
         if out:
             raise LinkError(f"mkdir -p {path}: {out}")
 
-    def crc(self, path):
-        lines = self._vuxlink("sum", path, 60.0)
+    def crc(self, path, size):
+        # Linux reads the card at ~36 KB/s ("Speed" in docs/agents/linux.md), the board slower
+        lines = self._vuxlink("sum", path, 30.0 + size / 8000)
         m = re.fullmatch(r"\[SUM\] ([0-9A-F]{8}) (\d+)", lines[-1].strip()) if lines else None
         return (int(m.group(1), 16), int(m.group(2))) if m else None
 
@@ -1680,31 +1685,45 @@ def cmd_put(args):
         ser.close()
 
 
+def _is_short_name(name):
+    try:
+        fat_short_name(name)
+        return True
+    except ValueError:
+        return False
+
+
+def tree_dest(dest, short_names=True):
+    """dest as tree_files puts paths under it: / between the parts, none empty; on the card
+    (short_names) also \\ as a separator and no leading /, on Linux a leading / kept."""
+    lead = "/" if dest.startswith("/") and not short_names else ""
+    return lead + "/".join(p for p in re.split(r"[/\\]" if short_names else "/", dest) if p)
+
+
 def tree_files(src, dest="", short_names=True):
     """Every file below the host's directory src as ({path under dest, with /: data}, [its
     directories with no files]), in name order, parents first. With short_names, exits
     naming each path that has a part which isn't an 8.3 name (before anything is written)."""
     if not os.path.isdir(src):
         sys.exit(f"put-tree: {src} is not a directory")
-    lead = "/" if dest.startswith("/") and not short_names else ""
-    dest = lead + "/".join(p for p in re.split(r"[/\\]" if short_names else "/", dest) if p)
+    dest = tree_dest(dest, short_names)
     files, empty, bad = {}, [], []
+
+    def check(path):
+        if short_names and not all(_is_short_name(part) for part in path.split("/")):
+            bad.append(path)
+
     for root, dirs, names in os.walk(src):
         dirs.sort()
         rel = os.path.relpath(root, src)
         parts = [] if rel == "." else rel.split(os.sep)
         here = "/".join([dest, *parts] if dest else parts)
         if not names and not dirs and here:
+            check(here)
             empty.append(here)
         for name in sorted(names):
             path = f"{here}/{name}" if here else name
-            if short_names:
-                for part in path.split("/"):
-                    try:
-                        fat_short_name(part)
-                    except ValueError:
-                        bad.append(path)
-                        break
+            check(path)
             with open(os.path.join(root, name), "rb") as f:
                 files[path] = f.read()
     if bad:
@@ -1952,13 +1971,16 @@ def main():
     sub_ltree = subparsers.add_parser(
         "linux-put-tree",
         help="Put a directory's files on Linux over its console (vuxlink; those the same there are skipped)",
-        description="Every file below SRC goes to DEST on the board (the shell's directory by default), "
-        "the directories made with mkdir -p. A file whose size and CRC-32 the board's already has "
-        "(vuxlink list and sum) is skipped. Files only on the board are left as they are. At ~1.3 KB/s, "
-        "for small files; the second stage's put-tree takes a kernel's tree.",
+        description="Every file below SRC goes to DEST on the board, the directories made with mkdir -p. "
+        "A file whose size and CRC-32 the board's already has (vuxlink list of DEST, then sum) is "
+        "skipped; names are compared as they are (vfat ignores case: a name in another case is sent "
+        "again). Files only on the board are left as they are. At ~1.3 KB/s, for small files; the "
+        "second stage's put-tree takes a kernel's tree.",
     )
     sub_ltree.add_argument("src", help="the host's directory")
-    sub_ltree.add_argument("dest", nargs="?", default="", help="the board's directory (default: the shell's)")
+    sub_ltree.add_argument(
+        "dest", help="the board's directory, below / (relative to the shell's, e.g. a project in the home)"
+    )
     sub_ltree.add_argument("--force", action="store_true", help="put every file, also those the same there")
 
     sub_lget = subparsers.add_parser(

@@ -1156,6 +1156,16 @@ def test_linux_put_tree(linux, monkeypatch, tmp_path):
     assert sorted(sent) == ["ptree/a.txt", "ptree/new.txt"] and len(same) == 2
     for path, data in tree.items():
         assert vux_tool.linux_get(ser, path) == data, path
+    # A directory of more names than vuxlink's 1 KB of getdents64 holds, with a directory
+    # among them: the walk reads it again after the one below used the buffer (its d_off)
+    first, rest = " ".join(str(i) for i in range(1, 21)), " ".join(str(i) for i in range(21, 46))
+    command(linux, f"mkdir ptree/many; for i in {first}; do true >ptree/many/file$i.txt; done")
+    command(linux, "mkdir ptree/many/sub; true >ptree/many/sub/inner.txt")
+    command(linux, f"for i in {rest}; do true >ptree/many/file$i.txt; done")
+    listed = vux_tool.LinuxCard(ser, "ptree")._list()
+    many = listed["ptree/many"]
+    assert sorted(many) == sorted([f"file{i}.txt" for i in range(1, 46)] + ["sub"]), many
+    assert listed["ptree/many/sub"] == {"inner.txt": 0} and many["sub"] is None
     out = command(linux, "vuxlink sum ptree/sub; vuxlink sum ptree/nofile; vuxlink list nodir")
     assert "[ERR]" in out and out.count("[NONE]") == 2, out
     command(linux, "rm -r ptree")

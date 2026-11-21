@@ -47,7 +47,7 @@ class ModelCard:
         parts = path.split("/") if path else []
         self.dirs |= {"/".join(parts[:i]) for i in range(1, len(parts) + 1)}
 
-    def crc(self, path):
+    def crc(self, path, size):
         self.crcs.append(path)
         if not self.has_crc:
             return None
@@ -122,11 +122,13 @@ def test_tree_files_walks_in_name_order(tmp_path):
 
 def test_tree_files_refuses_names_that_are_not_8_3(tmp_path):
     write_tree(tmp_path, {"OK.TXT": b"", "MANIFEST.json": b"{}", "LONGDIRNAME/A.TXT": b"", ".hidden": b""})
+    (tmp_path / "Empty Dir").mkdir()
     with pytest.raises(SystemExit) as e:
         vux_tool.tree_files(str(tmp_path))
     msg = str(e.value)
     assert "nothing was written" in msg
     assert "MANIFEST.json" in msg and "LONGDIRNAME/A.TXT" in msg and ".hidden" in msg and "OK.TXT" not in msg
+    assert "Empty Dir" in msg, "an empty directory is made too: its name is checked first"
     # Linux's tree takes any name
     files, _ = vux_tool.tree_files(str(tmp_path), short_names=False)
     assert "MANIFEST.json" in files
@@ -151,7 +153,7 @@ class ReplyPort:
 
 def test_a_second_stage_without_crc_is_asked_once(capsys):
     card_ = vux_tool.S2Card(ReplyPort("[ERR] unknown command (help lists them)\n"))
-    assert card_.crc("A.TXT") is None and card_.crc("B.TXT") is None
+    assert card_.crc("A.TXT", 1) is None and card_.crc("B.TXT", 1) is None
     assert capsys.readouterr().out.count("has no crc") == 1
 
 
@@ -291,13 +293,20 @@ def test_linux_card_into_a_directory_that_isnt_there(monkeypatch):
     assert "mkdir -p /mnt/sd/proj/new/a" in shell.lines
 
 
+def test_linux_card_wants_a_directory_below_the_root():
+    for dest in ("", "/", "//"):
+        with pytest.raises(vux_tool.LinkError, match="below /"):
+            vux_tool.LinuxCard(None, dest)
+    assert vux_tool.LinuxCard(None, "a//b/").root == vux_tool.tree_dest("a//b/", short_names=False) == "a/b"
+
+
 def test_linux_card_reports_vuxlink_errors(monkeypatch):
     monkeypatch.setattr(vux_tool, "linux_run", lambda *a: "[ERR] proj: not a directory")
     with pytest.raises(vux_tool.LinkError, match="not a directory"):
         vux_tool.LinuxCard(None, "proj").listdir("proj")
     monkeypatch.setattr(vux_tool, "linux_run", lambda *a: "-sh: vuxlink: not found")
     with pytest.raises(vux_tool.LinkError, match="not found"):
-        vux_tool.LinuxCard(None, "").listdir("")
+        vux_tool.LinuxCard(None, "x").listdir("x")
 
 
 def test_tree_files_keeps_linux_paths(tmp_path):
