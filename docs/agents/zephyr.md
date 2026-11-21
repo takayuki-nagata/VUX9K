@@ -152,8 +152,8 @@ What the board adds for it and what to know:
 - **The events are levels** (EV_TX: the TX FIFO isn't full; EV_RX: the RX FIFO isn't
   empty), not LiteX's latched ones; the driver's write of EV_RX to EV_PENDING after each
   byte does nothing, and nothing else needs it. EV_PENDING is EV_STATUS masked by EV_ENABLE
-  once EV_ENABLE isn't 0 (with EV_ENABLE 0 it is EV_STATUS: Linux's liteuart, polled, never
-  enables anything and services RX/TX only from EV_PENDING): the driver's `irq_is_pending`
+  once EV_ENABLE isn't 0 (with EV_ENABLE 0 it is EV_STATUS: a polled liteuart, as Linux's was
+  before its patch 0006, never enables anything and services RX/TX only from EV_PENDING): the driver's `irq_is_pending`
   reads it, and `uart_console.c`'s ISR loops `while (uart_irq_update() &&
   uart_irq_is_pending())`, skipping the RX work when no byte is there. With EV_PENDING
   unmasked while RX alone was enabled, its TX bit (room in the FIFO) kept that loop going

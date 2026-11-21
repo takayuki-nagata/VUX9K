@@ -696,7 +696,7 @@ static void stop(void) {
         }
     }
     sync();
-    // The console's output first: liteuart sends what the tty holds on its poll timer (HZ),
+    // The console's output first: liteuart sends what the tty holds on its TX interrupt,
     // and the reboot's soft reset (syscon-reboot) would cut the lines above short
     tcdrain(1);
     reboot(how);

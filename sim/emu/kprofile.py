@@ -10,7 +10,7 @@ A PC outside the kernel's text is a process's, counted as USER.
 
 The emulator's WFI does nothing (as the RTL's): an idle CPU runs the kernel's idle loop, whose
 functions are IDLE. So a profile of an idle shell shows what the timer tick, the timers it runs
-(liteuart's poll, mmc_spi's card poll) and sysmon cost: everything that is not IDLE.
+(mmc_spi's card poll; liteuart's poll before patch 0006) and sysmon cost: everything that is not IDLE.
 
 Sampling every EVERY cycles, a prime, so that the samples don't fall into step with the tick
 (HZ 100: 180,000 cycles at 18 MHz) or a loop. Each sample is one Soc.run call, so a profile of

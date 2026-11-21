@@ -115,10 +115,27 @@ stage's `linux` does (`fw_common::linux`). Index and the rules that apply everyw
   where `ARCH_NO_PREEMPT` is set, and riscv has lazy preemption.
 - **The console's name is `liteuart`, and its tty is `ttyLXU`.** `console=ttyLXU0` matches no
   console, `/dev/console` has no driver behind it, and init prints nothing.
-- liteuart polls on a timer. The DT gives it no interrupt (the UART's EV_ENABLE stays 0, so
-  EV_PENDING shows EV_STATUS: the poll services RX and TX only from EV_PENDING's bits):
-  wired to the hart's MEIP directly, riscv-intc's per-CPU IRQ makes `request_irq` fail, and
-  the driver falls back to polling anyway. An interrupt-driven UART needs a PLIC-like controller.
+- **liteuart runs on the UART's interrupt** (patches/0006-irqchip-vux9k-meip.patch, since
+  2026-11-21). The UART drives the hart's MEIP while `EV_ENABLE & EV_STATUS` isn't 0 (README's
+  address map), and it is MEIP's one source: there is no PLIC. riscv-intc gives MEIP only as a
+  per-CPU interrupt, which liteuart's `request_irq` can't take, so the driver once fell back to
+  its poll timer. 0006 (`VUX9K_MEIP_INTC`, DT `vux9k,meip-intc` at the root, `interrupts-extended
+  = <&cpu0_intc 11>`) chains MEIP off riscv-intc as one ordinary level interrupt, masked by
+  clearing `mie.MEIE`; the UART's node names it (`interrupt-parent`, `interrupts = <0>`), and
+  liteuart, unchanged, enables RX in EV_ENABLE and TX while it has something to send. Its line
+  in `/proc/interrupts` is `vux9k-meip 0 ... liteuart` (`test_linux.py`'s
+  `test_uart_on_its_interrupt`, `linux_checks.interrupt_count`).
+  - **The poll it replaced ran every 20 ms, not every jiffy**: `liteuart_timer` re-arms with
+    `jiffies + uart_poll_timeout` (1) from its callback, when the timer wheel's clock has
+    already passed the jiffy, and the wheel rounds a level-0 expiry up a jiffy so that no timer
+    fires early (`calc_index`, kernel/time/timer.c): 2 jiffies at HZ 100. A linux-put's 16
+    bytes every ~13.4 ms then filled the 32-byte FIFO in an ordinary window, and a poll 22 ms
+    or more late dropped the end of the third chunk: 1-16 bytes of a block, the put's
+    `Timeout at block N, byte 496-511` (the board: 2 of 10 puts, 3 of 20; the bytes liteuart
+    read fell short by exactly those lost, so they never left the FIFO; 2026-11-21, a
+    temporary statistics patch). With the poll re-armed a jiffy earlier the board passed 20 of
+    20, but an idle shell was ~4 points busier (the emulator); with the interrupt it is ~4
+    points less busy ("The timer tick").
 - M-mode Linux still runs processes in U-mode: `mret` with MPP = U, system calls as ecalls
   from U (cause 8), and `user_mode()` reads MPP. That is why the CPU has U-mode.
 - mcounteren is 0, so `cycle`/`time`/`instret` trap in U-mode. The DT leaves out `zicntr`, but
@@ -130,7 +147,8 @@ stage's `linux` does (`fw_common::linux`). Index and the rules that apply everyw
 ## Kernel patches
 
 The kernel is upstream's tarball plus this tree's patches, `linux_workspace/kernel/patches/*.patch`
-(the first: `0001-spi-vux9k-sd.patch`, the SD card's SPI controller, below). Keep them few and
+(the first: `0001-spi-vux9k-sd.patch`, the SD card's SPI controller, below; `0006` the UART's
+interrupt, above). Keep them few and
 small, and prefer an upstream driver and binding where one fits (the UART is upstream's liteuart).
 - `make linux` applies them in name order with `patch -p1` onto a fresh unpack, once, behind the
   stamp `vendor/linux-*/.vux9k-patched-<hash of the set>`. A tree that holds another set (a patch
@@ -337,8 +355,8 @@ exec needed. Init does without exec what the inittab and buildroot's `/init` scr
   (2 s at most) before init writes again: the login shell, a session leader with the console as
   its controlling tty, hangs the tty up as it ends, which flushes what the tty holds (the
   emulator lost init's `syncing, unmounting` line so); then sync, umount the card, `tcdrain` on
-  the console (liteuart sends what the tty holds on its poll timer, which the soft reset would
-  cut short), `reboot(2)`. The kernel restarts through
+  the console (liteuart sends what the tty holds on its TX interrupt, a FIFO at a time, which
+  the soft reset would cut short), `reboot(2)`. The kernel restarts through
   upstream's `syscon-reboot` (`POWER_RESET_SYSCON`; the device tree's `syscon@40003008` over the
   GPIO block's `0x8`/`0xC`, its `reboot` node writing `0xA55A` to `0xC`): the soft reset, which
   starts the first stage in RV32 (`0x8` is never written), and it boots the card's second stage
@@ -435,12 +453,16 @@ prefix key: Ctrl+] then `p`, `g` or `t` (`q` quits, Ctrl+] twice sends one to th
   signals from keys, LF out as it is), and the shell's again when it ends; every wait has
   transfer v2's 5 s (`BYTE_TIMEOUT_MS`), so a host that goes away leaves the shell after that.
   Ctrl+C can't stop it: keys are bytes of the transfer then.
-- **The way in is slow on purpose**: liteuart takes the 32-byte RX FIFO on the timer tick
-  (`CONFIG_HZ` 100), so `linux_put` sends each block's bytes `LINUX_PUT_CHUNK` (16) at a time,
-  `LINUX_PUT_GAP_MS` (12) apart, ~1.3 KB/s (two chunks fit between two polls when one is late
-  by a tick; "Text tools and vi" has the monitor's paste, which the same reasoning paces at 20
-  ms). Transfer v2 has one CRC at the end and no retry: a byte the FIFO drops fails the whole
-  file after the device's 5 s wait. The Image and MicroPython stay the second stage's `put`
+- **The way in is paced**: liteuart takes the 32-byte RX FIFO on its interrupt ("Things that
+  are not obvious"), and `linux_put` sends each block's bytes `LINUX_PUT_CHUNK` (16) at a time,
+  `LINUX_PUT_GAP_MS` (12) apart, ~1.3 KB/s: a chunk is half the FIFO, so an interrupt held off
+  past the next chunk still loses nothing ("Text tools and vi" has the monitor's paste, paced at
+  20 ms). Transfer v2 has one CRC at the end and no retry: a byte the FIFO drops fails the whole
+  file after the device's 5 s wait (`Timeout at block N, byte M`, M bytes of the block
+  received). On liteuart's poll timer, which ran every 20 ms, that was 2 to 3 puts of 20 on the
+  board (2026-11-21); on its interrupt none of 20, and the emulator's FIFO was never full when
+  a poll or an interrupt came (`test_uart_on_its_interrupt` puts at 16 bytes every 6 ms, which
+  the poll could not keep up with). The Image and MicroPython stay the second stage's `put`
   (~9 KB/s).
 - **The way back has a CRC per block and asks again**: the console is also the kernel's, and a
   kernel line (sysmon's `drop_caches` printk) can land inside what vuxlink writes. Each block
@@ -900,8 +922,8 @@ each use** (package `vux9k-bbtools`, `linux_workspace/userland/bbtools/`), in
   H`), never a bare LF, so `vux_tool.py monitor`'s LF to CR LF leaves its screen alone; Enter
   is CR in its raw mode, which it stores as LF: its files have LF lines.
 - **ESC and the arrow keys**: busybox's `read_key` (libbb/read_key.c) takes an ESC alone when
-  the next byte doesn't come within 50 ms (one poll per byte). The driver delivers bytes every
-  10 ms (polled liteuart, HZ 100), so `ESC [ A` sent back to back, or split 20 ms apart (the
+  the next byte doesn't come within 50 ms (one poll per byte). The driver delivers bytes as
+  they come (liteuart on its interrupt), so `ESC [ A` sent back to back, or split 20 ms apart (the
   monitor's pacing at a chunk's end), is the arrow, and an ESC with nothing after it for longer
   is ESC. `linux_checks.VI_SESSIONS` (keys and what the file holds after them; `test_linux.py`'s
   `test_vi`, then `test_card_after_linux` reads the file from the card image: LF, fsck) sends
@@ -950,20 +972,22 @@ each use** (package `vux9k-bbtools`, `linux_workspace/userland/bbtools/`), in
   replies without lines of printk's `[ seconds.micro] ` form (`linux_checks.KERNEL_LINE`) and
   prints those lines apart. A chunk whose echo doesn't come within `ECHO_TIMEOUT` fails that
   command alone: `run_command` drops the line with ^C and the run goes on to the next.
-- **Pasting**: the UART's RX FIFO holds 32 bytes and the polled driver empties it every 10 ms,
-  in which 115 bytes can arrive at 115200 bps: a paste sent back to back loses bytes. That is
-  the SoC, not a bug, so nothing to pin as xfail: `test_paste` sends 208 bytes
-  (`linux_checks.PASTE_LINES`) back to back and wants some dropped (`Soc.uart_rx_dropped` >
-  0, the control that shows the paste can lose bytes at all; the emulator is deterministic),
-  records how many and how many lines ran, printed by `test_record_measurements`, and asserts
-  none lost as `vux_tool.py monitor` sends them (its `Pacer`: 16 bytes, 20 ms apart,
+- **Pasting**: the UART's RX FIFO holds 32 bytes, 2.8 ms at 115200 bps, and liteuart empties
+  it on its interrupt: a paste sent back to back loses bytes when the kernel keeps interrupts
+  off for longer than that. That is the SoC, not a bug, so nothing to pin as xfail:
+  `test_paste` sends 208 bytes (`linux_checks.PASTE_LINES`) back to back and only records how
+  many were dropped (`Soc.uart_rx_dropped`) and how many lines ran, printed by
+  `test_record_measurements` (0 and 1 of the 208 B on the two boot paths, 2026-11-21; on the
+  poll timer before patch 0006 it was 171-176, and the test wanted some dropped as its
+  control: the emulator's count is held by its own tests and the lockstep program
+  `uart_drop`), and asserts none lost as `vux_tool.py monitor` sends them (its `Pacer`: 16 bytes, 20 ms apart,
   `--paste-chunk`, `--paste-gap-ms`). It is the last test on a boot: `send_paced` refuses a
   SoC that has dropped a byte. `hw_linux.py` does the same after the card is unmounted, then
   ends with `reboot` and a second boot (`[PASTE]` lines: the lines that came through, as the board has no counter of dropped bytes;
   the paced paste must pass all of them, the one back to back is only recorded). A lost LF can
   leave a line open, so it types an empty line before `PASTE_DONE`.
-  Measured (2026-11-15, 63cd76b): back to back, the emulator dropped 171-176 of the 208 bytes
-  and 1 of 8 lines came through, the board 2 of 8; paced, 8 of 8 on both, and on the board the
+  Measured (2026-11-15, 63cd76b, on the poll timer): back to back, the emulator dropped 171-176
+  of the 208 bytes and 1 of 8 lines came through, the board 2 of 8; paced, 8 of 8 on both, and on the board the
   `keys` session's arrow split 20 ms apart still read as one key through the USB bridge.
 
 ## MicroPython
@@ -1224,20 +1248,25 @@ each use** (package `vux9k-bbtools`, `linux_workspace/userland/bbtools/`), in
 
 ## The timer tick
 
-- **An idle shell is ~22% busy** (2026-11-21, the emulator, `load_linux`, sysmon stopped; ~26%
-  with init's sysmon): the HZ 100 tick and what runs on it, ~40k cycles every 10 ms. A PC
+- **An idle shell is ~18% busy** (2026-11-21, the emulator, `load_linux`, sysmon stopped; ~22%
+  with liteuart's poll timer, before patch 0006, and ~26% then with init's sysmon): the HZ 100
+  tick and what runs on it, ~40k cycles every 10 ms. A PC
   profile shows no hot spot: dozens of functions of 0.3-1.3% each (timekeeping's
-  `__timekeeping_advance` and the shadow's `__memcpy`, the timer softirq with liteuart's poll,
-  the hrtimer queues, posix CPU timers, the scheduler's tick and load averages, the interrupt's
+  `__timekeeping_advance` and the shadow's `__memcpy`, the timer softirq (liteuart's poll, until
+  0006), the hrtimer queues, posix CPU timers, the scheduler's tick and load averages, the interrupt's
   randomness), at a CPI of ~3 in the idle window.
 - **The tick stays periodic at HZ 100, and no setting makes it cheap** (the A/B of 2026-11-21 on the
   emulator, one kernel per setting, the same boot and commands each time; the emulator is
   deterministic, two runs gave the same cycles):
   - HZ 100 is the lowest the kernel offers (100/250/300/1000).
   - `NO_HZ_IDLE` made everything slower (the boot +4.9%, a `dd` from the card +5.8%): liteuart
-    polls on a timer every jiffy (`uart_poll_timeout` gives 1 at 115200 baud with its 16-byte
-    FIFO), so the tick never stops, and nohz's entries and exits come on top. Polling less often
-    would overrun the 32-byte RX FIFO ("vuxlink", "Text tools and vi").
+    then polled on a timer (every 2 jiffies: "Things that are not obvious"), so the tick never
+    stopped, and nohz's entries and exits came on top. With liteuart on its interrupt (0006) it
+    still did: the boot from `load_linux` 345.5M -> 361.0M cycles (+4.5%), a linux-put the same
+    (2026-11-21). Other timers stay (sysmon's button every 200 ms, mmc_spi's CMD13 every
+    second, led0's heartbeat), and the idle time it might save can't be measured here: the
+    emulator's WFI does nothing, so nohz's idle path runs outside kprofile's `IDLE` (below).
+    Left off until the board measures it (the user's decision, 2026-11-21).
   - `HIGH_RES_TIMERS` made the boot 3.3 times as long (the tick through hrtimer emulation).
   - `-O2` instead of `-Os` (`CC_OPTIMIZE_FOR_SIZE`, upstream's nommu defconfig) took the
     idle shell to 19.3% and the boot -21%, commands -11 to -22%, but the kernel's text grew by

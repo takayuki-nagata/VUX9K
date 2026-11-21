@@ -74,7 +74,8 @@ stage starts `STAGE2.OLD`. `run` is the RAM boot
 alone, for trying a second stage or recovering a card. `monitor` opens a plain terminal
 (Ctrl+] q leaves it; Ctrl+] t, p and g are `linux-time`, `linux-put` and `linux-get` at
 Linux's prompt); it sends what you type or paste 16 bytes at a time, 20 ms apart, as
-Linux reads the UART's 32-byte RX FIFO every 10 ms (`--paste-chunk`, `--paste-gap-ms`).
+Linux's UART has a 32-byte RX FIFO and a paste sent back to back can lose bytes
+(`--paste-chunk`, `--paste-gap-ms`).
 
 The second stage is a file manager and launcher (`help` lists its commands; the README's
 "The second stage's prompt" describes them): `ls`, `cd`, `cat`, `hexdump`, `rm`, `mkdir`,

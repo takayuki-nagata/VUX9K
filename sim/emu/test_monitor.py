@@ -3,8 +3,8 @@
 
 """tools/vux_tool.py's monitor (no board, no emulator): what the host types or pastes goes to
 the board PASTE_CHUNK bytes at a time, PASTE_GAP_MS apart (the board's 32-byte RX FIFO, which
-Linux's liteuart driver empties every 10 ms: a paste sent back to back loses bytes, which is
-how the SoC is; sim/emu/test_linux.py's test_paste wants that as its control, and none lost with
+Linux's liteuart driver empties on its interrupt: a paste sent back to back can lose bytes, which
+is how the SoC is; sim/emu/test_linux.py's test_paste records that, and wants none lost with
 this pacing), a key at once; the board's bare LFs reach
 the terminal as CR LF, and vi's screen (cursor addressing, no bare LF) as it was sent. The
 monitor itself runs on a pseudo-terminal for stdin and a socket for the port."""

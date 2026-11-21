@@ -294,13 +294,12 @@ def send_cmd_and_wait(ser, cmd_char, timeout=5.0, prompt=S1_PROMPT):
 
 
 # The monitor's pacing of what it sends to the board (--paste-chunk, --paste-gap-ms): at
-# 115200 bps a byte takes 87 us, and the board's UART holds 32 in its RX FIFO, which Linux's
-# liteuart driver empties from a timer every jiffy (polled, HZ 100: every 10 ms, while 115 bytes
-# can arrive). A paste sent back to back loses what comes after the FIFO's first 32 bytes until
-# the next poll: the SoC's, not a bug (sim/emu/test_linux.py's test_paste wants it lost there,
-# as its control, and records how much). 16 bytes take 1.4 ms on the
-# wire, and 20 ms from one chunk's start to the next leaves two polls per chunk: one poll late
-# by a tick still finds at most 32 bytes. 800 B/s, a 200-byte paste in 0.25 s. The gap stays
+# 115200 bps a byte takes 87 us, and the board's UART holds 32 in its RX FIFO (2.8 ms), which
+# Linux's liteuart driver empties on its interrupt. A paste sent back to back loses what comes
+# while the kernel keeps interrupts off for longer than that: the SoC's, not a bug
+# (sim/emu/test_linux.py's test_paste records how much). 16 bytes take 1.4 ms on the wire, half
+# the FIFO, and 20 ms from one chunk's start to the next leaves the interrupt that long to come.
+# 800 B/s, a 200-byte paste in 0.25 s. The gap stays
 # below busybox's 50 ms wait for an escape sequence's next byte (libbb/read_key.c), so an
 # arrow key's ESC [ A that a chunk's end splits is still one key to vi. The stages read
 # their UART as they wait for a key, as fast as it comes.
@@ -913,7 +912,7 @@ LINUX_KERNEL_LINE = re.compile(r"\[ *\d+\.\d{6}\] [^\r\n]*\r?\n")
 # (linux_checks.PROMPT, PROMPT_AT_ROOT and ROOT_PROMPT match it)
 LINUX_PROMPT = re.compile(r"[a-z_][a-z0-9_-]*@vux9k:[^\r\n]*[$#] $")
 # A command line goes in chunks of this many bytes, each once the shell has echoed the line up
-# to it: Linux's liteuart polls the 32-byte RX FIFO on the timer tick (HZ 100), and the host's
+# to it: Linux's UART has a 32-byte RX FIFO, and the host's
 # clock doesn't say when its bytes reach the UART (a busy host, the emulator's CLI)
 LINUX_SEND_CHUNK = 8
 LINUX_ECHO_TIMEOUT = 10.0
@@ -1037,9 +1036,10 @@ def linux_time(ser, offset_min=None, zone=None, timeout=10.0):
 # ----- vuxlink: files to and from Linux over its console (docs/agents/linux.md, "vuxlink") -----
 
 # A block's bytes go this many at a time, this far apart: Linux's liteuart takes the 32-byte RX
-# FIFO on the timer tick (HZ 100), so two chunks fit between two polls even when one is late
-# by a tick (as the monitor's paste, PASTE_CHUNK; faster than its 20 ms, as nothing else is
-# typed meanwhile). ~1.3 KB/s
+# FIFO on its interrupt, and a chunk is half of it: an interrupt held off (the kernel's
+# sections with interrupts off) past the next chunk still loses nothing (docs/agents/linux.md,
+# "vuxlink"; as the monitor's
+# paste, PASTE_CHUNK; faster than its 20 ms, as nothing else is typed meanwhile). ~1.3 KB/s
 LINUX_PUT_CHUNK = 16
 LINUX_PUT_GAP_MS = 12
 # fw_common::download's: the host's answers, and how often a block is asked for again
