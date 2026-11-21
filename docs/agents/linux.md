@@ -1272,8 +1272,21 @@ each use** (package `vux9k-bbtools`, `linux_workspace/userland/bbtools/`), in
     still did: the boot from `load_linux` 345.5M -> 361.0M cycles (+4.5%), a linux-put the same
     (2026-11-21). Other timers stay (sysmon's button every 200 ms, mmc_spi's CMD13 every
     second, led0's heartbeat), and the idle time it might save can't be measured here: the
-    emulator's WFI does nothing, so nohz's idle path runs outside kprofile's `IDLE` (below).
-    Left off until the board measures it (the user's decision, 2026-11-21).
+    emulator's WFI does nothing, so nohz's idle path runs outside kprofile's `IDLE` (below;
+    `test_sysmon`'s idle check fails on such a kernel: the idle loop re-enters
+    `tick_nohz_idle_stop_tick` and `__get_next_timer_interrupt` at once, 3.7% left in `IDLE`).
+    **On the board it stopped the tick and was still slower** (2026-11-22, v0.4.0's bitstream,
+    3 boots of each kernel, the same card): the timer's interrupts in an idle shell 100/s ->
+    22/s with sysmon, 12/s without, but `[LINUX]` to the prompt 14.4 -> 14.9 s, hw_linux's 88
+    boot commands 189 -> 203 s (+7.3%; the short ones most, `cat`/`ls` +14-24%, the bc self-test
+    +5.5%), a 256 KB `dd` +4%, MemFree -48 kB; linux-put/get, the pastes and the reboot the same.
+    /proc/stat's idle can't decide it: the periodic tick samples it at the tick (its own time
+    counted as idle: ~5% busy on the board against kprofile's ~18% on the emulator), nohz
+    measures it. Not taken (the user's decision, 2026-11-22). Not measured but what the numbers
+    point to: every wakeup from idle pays nohz's exit (jiffies, the tick restarted, mtimecmp)
+    and the next entry its search for the next timer, in 64-bit arithmetic, and a command typed
+    with its echo awaited sleeps and wakes dozens of times; the busy tick goes through
+    tick_sched's one-shot handler on top. Idle CPU buys nothing here.
   - `HIGH_RES_TIMERS` made the boot 3.3 times as long (the tick through hrtimer emulation).
   - `-O2` instead of `-Os` (`CC_OPTIMIZE_FOR_SIZE`, upstream's nommu defconfig) took the
     idle shell to 19.3% and the boot -21%, commands -11 to -22%, but the kernel's text grew by
