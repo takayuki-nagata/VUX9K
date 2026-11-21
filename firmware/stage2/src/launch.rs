@@ -105,8 +105,10 @@ pub fn linux(c: &mut Card, image: &[u8], dtb: &[u8]) -> Result {
 
 /// Once the UART has sent everything (the kernel's console starts on it), interrupts off
 /// (mie, mstatus.MIE), fence.i, and a jump to the Image with a0 = 0 (the hart), a1 = the
-/// device tree, a2 = 0. The UART's EV_ENABLE stays 0 (neither stage writes it): the kernel's
-/// liteuart polls and reads EV_PENDING as EV_STATUS.
+/// device tree, a2 = 0. The UART's EV_ENABLE stays 0 (neither stage writes it), so no MEIP is
+/// pending at the jump: the kernel's liteuart enables its events itself once it has its
+/// interrupt (linux_workspace's patch 0006), and without one it polls EV_PENDING, which then
+/// reads as EV_STATUS.
 fn start_linux() -> ! {
     while unsafe { core::ptr::read_volatile(map::UART_TXEMPTY as *const u32) } & 1 == 0 {}
     unsafe {
