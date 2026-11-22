@@ -1211,7 +1211,7 @@ class LinuxCard:
         self.ser, self.timeout = ser, timeout
         self.root = tree_dest(root, short_names=False)
         if self.root in ("", "/"):
-            # vuxlink list would walk the shell's directory, or everything
+            # Not the shell's directory itself, nor everything (a relative path below it is fine)
             raise LinkError("linux-put-tree: DEST must be a directory below / (e.g. the home's project)")
         self.tree = None
 
@@ -1755,6 +1755,9 @@ def cmd_put_tree(args):
     for path in [p for p, data in files.items() if not data]:
         del files[path]
         print(f"[SKIP] {path}: empty (the second stage's put can't make an empty file)")
+        parent = path.rpartition("/")[0]
+        if parent and not any(p.startswith(parent + "/") for p in [*files, *empty]):
+            empty.append(parent)  # its directory is still made
     ser = open_port(args.port, baudrate=args.baud)
     try:
         enter_s2(ser)

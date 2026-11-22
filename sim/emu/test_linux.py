@@ -1142,6 +1142,9 @@ def test_linux_put_tree(linux, monkeypatch, tmp_path):
     monkeypatch.setattr(vux_tool, "time", EmuClock(soc))
     ser = EmuSerial(soc, timeout=0.05)
     files = {"a.txt": b"aaa\n", "sub/Long Name.py": b"print(6 * 7)\n", "sub/deep/B.BIN": bytes(range(256))}
+    # An empty file too: put-tree leaves those out on the card (S2's put can't make one), but
+    # on Linux it is put (true >PATH) and its sum is that of nothing
+    files["sub/EMPTY.TXT"] = b""
     for rel, data in files.items():
         (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / rel).write_bytes(data)
@@ -1153,9 +1156,11 @@ def test_linux_put_tree(linux, monkeypatch, tmp_path):
     tree["ptree/a.txt"] = b"AAA\n"
     tree["ptree/new.txt"] = b"new\n"
     sent, same = vux_tool.put_tree(vux_tool.LinuxCard(ser, "ptree"), tree, empty)
-    assert sorted(sent) == ["ptree/a.txt", "ptree/new.txt"] and len(same) == 2
+    assert sorted(sent) == ["ptree/a.txt", "ptree/new.txt"] and len(same) == 3
     for path, data in tree.items():
-        assert vux_tool.linux_get(ser, path) == data, path
+        if data:
+            assert vux_tool.linux_get(ser, path) == data, path
+    assert vux_tool.LinuxCard(ser, "ptree")._list()["ptree/sub"]["EMPTY.TXT"] == 0
     # A directory of more names than vuxlink's 1 KB of getdents64 holds, with a directory
     # among them: the walk reads it again after the one below used the buffer (its d_off)
     first, rest = " ".join(str(i) for i in range(1, 21)), " ".join(str(i) for i in range(21, 46))
@@ -1917,7 +1922,7 @@ def run_board_script(tmp_path, stall: bool = False) -> None:
         print(f"[INFO] the emulator stopped {stalls[0]} times")
         assert stalls[0], f"the emulator was never stopped: {stdout[-3000:]}"
     assert script.returncode == 0, stdout[-3000:] + "".join(err)[-2000:]
-    assert "[PUT] OK" in stdout and "Linux on the board: PASSED" in stdout
+    assert "[PUT] VUX9K/LINUX/Image: OK" in stdout and "Linux on the board: PASSED" in stdout
 
 
 def free_port() -> int:

@@ -453,7 +453,7 @@ second stage's `put`); `linux-get REMOTE [LOCAL]` types `vuxlink send REMOTE`, w
 (the stages, `fw_common`, `fw_drivers`)"). The monitor runs them, and `linux-time`, from its
 prefix key: Ctrl+] then `p`, `g` or `t` (`q` quits, Ctrl+] twice sends one to the board;
 `vux_tool.MonitorKeys`).
-- **`list DIR` and `sum PATH` are for `vux_tool.py linux-put-tree SRC [DEST]`** (a host
+- **`list DIR` and `sum PATH` are for `vux_tool.py linux-put-tree SRC DEST`** (a host
   directory into Linux's filesystem, the files whose size and CRC-32 already match skipped):
   one listing of DEST's tree, then the CRC of a file the sizes don't tell apart. They leave the
   console as it is (no raw mode: plain lines, CR LF on the wire) and write every line, `[ERR]`

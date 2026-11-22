@@ -260,7 +260,8 @@ python3 tools/vux_tool.py mkdir VUX9K/APPS
 python3 tools/vux_tool.py put HACK.BIN VUX9K/APPS/HACK.BIN
 python3 tools/vux_tool.py run-app VUX9K/APPS/HACK.BIN
 #     A directory's files at once (the directories made; the files the card already has the
-#     same, by size and the second stage's crc, skipped): e.g. a kernel's tree for Linux
+#     same, by size and the second stage's crc, skipped; empty files left out): e.g. a
+#     kernel's tree for Linux
 python3 tools/vux_tool.py put-tree build/linux-dist/VUX9K VUX9K
 
 # 5. Build a FAT32 card image, for the emulator (--sd), without a board

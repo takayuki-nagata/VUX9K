@@ -37,7 +37,7 @@ python3 tools/vux_tool.py monitor          # sd-info left s1>: b boots the secon
 python3 tools/vux_tool.py mkdir VUX9K/APPS # unless the card has it
 python3 tools/vux_tool.py put sd/VUX9K/APPS/HELLO.BIN VUX9K/APPS/HELLO.BIN
 python3 tools/vux_tool.py run-app VUX9K/APPS/HELLO.BIN
-python3 tools/vux_tool.py put-tree sd     # or all of sd/ at once (the files the card has the same are skipped)
+python3 tools/vux_tool.py put-tree sd     # or all of sd/ at once (the files the card has the same, and empty ones, are skipped)
 ```
 
 Upgrading a board from v0.3.x: write this `bitstream/pack.fs` to the flash first
