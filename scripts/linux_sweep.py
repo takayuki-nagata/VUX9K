@@ -45,13 +45,24 @@ def run_group(cmd: list[str], log, timeout: float, env: dict[str, str] | None = 
     """cmd in a process group of its own, its output to log; its exit status, or None after
     timeout seconds, when the whole group is killed (make's and pytest's children with it,
     which would otherwise go on writing build/ under the next build)."""
-    proc = subprocess.Popen(cmd, cwd=REPO_ROOT, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+    # close_fds off: an outer make's jobserver descriptors reach the inner make (make linux-sweep)
+    proc = subprocess.Popen(
+        cmd, cwd=REPO_ROOT, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True, close_fds=False
+    )
     try:
         return proc.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
         os.killpg(proc.pid, signal.SIGKILL)
         proc.wait()
         return None
+    except BaseException:
+        # A Ctrl-C reaches this process only (the group is a session of its own): the group too
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        proc.wait()
+        raise
 
 
 def build(make: str, epoch: int | None, log_path: str) -> bool:

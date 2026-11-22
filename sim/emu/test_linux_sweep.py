@@ -31,6 +31,10 @@ def test_failures_are_failed_and_erred_tests(tmp_path):
     assert linux_sweep.failures(str(path)) == ["test_pipe_command[stage2-a | b]", "test_fixture[load_linux]"]
 
 
+def test_commit_time_is_heads():
+    assert linux_sweep.commit_time() > 1_700_000_000
+
+
 def sweep(tmp_path, monkeypatch, fails: dict[int, list[str]], broken: frozenset[int] = frozenset()):
     """main() over k = 1..4 with each build writing an Image of its epoch (none for the epochs
     in broken) and each run failing fails[k]; the builds' epochs and the summary."""

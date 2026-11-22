@@ -149,8 +149,8 @@ RECLAIM_HOLDERS = 12
 # What sysmon -v says of each drop
 RECLAIM_DROPPED = "sysmon: dropped the page cache"
 # The droppable page cache (kB) the reclaim's drop must find, at least: the reads' 2 MB leave
-# far more on the LRU (inactive and active file pages ~1.7 MB in a dump of 2026-11-22), sysmon's
-# own margin is 64 kB (-r)
+# far more on the LRU (inactive and active file pages ~1.7 MB in a dump of 2026-11-22: the
+# block device's Buffers and the files' Cached), sysmon's own margin is 64 kB (-r)
 RECLAIM_DROPPABLE_MIN = 128
 # The MPYs that hold free blocks of MPY_ORDER (test_python_from_its_shells_block: all but one;
 # test_python_without_a_block: all), at most; MPY_HELD is what a holder prints once it runs,
@@ -882,8 +882,10 @@ def test_page_cache_reclaim(linux):
     every drop). A block may still come back meanwhile: the kernel reclaims page cache itself
     when the free pages fall below its watermarks (kswapd, and an allocation's direct reclaim;
     linux.md, "Memory budget"), so the blocks it frees are taken by more sleepers again before
-    the next sysmon. That one, with the reclaim, says it dropped the page cache, and a block is
-    free again while the sleepers still hold theirs. The kernel printed one drop_caches line in
+    the next sysmon. That one, with the reclaim, says it dropped the page cache, leaves at most
+    a quarter of the droppable cache it found (the kernel's reclaim frees a part of it at its
+    watermarks, not most: what is left says the drop happened, as a block back alone can't),
+    and a block is free again while the sleepers still hold theirs. The kernel printed one drop_caches line in
     all, init's sysmon's 4 at its start."""
     soc = linux.soc
     mark = len(soc.uart_received())
@@ -907,11 +909,14 @@ def test_page_cache_reclaim(linux):
             left = sum(linux_checks.parse_buddyinfo(buddyinfo)[BUSYBOX_ORDER:])
             assert left == 0, f"{seen}, {len(holders)} sleepers (RECLAIM_HOLDERS {RECLAIM_HOLDERS}): {buddyinfo}"
 
-        def droppable() -> int:
-            """The page cache a drop frees (kB): Cached without the initramfs' ramfs pages
-            (Unevictable) and the dirty ones."""
+        def droppable() -> tuple[int, str]:
+            """The page cache a drop frees (kB), and its parts: the files' (Cached) and the block
+            device's (Buffers: the reads' dd of /dev/mmcblk0), without the initramfs' ramfs
+            pages (Unevictable) and the dirty ones (Dirty counts the device's too)."""
             m = linux_checks.parse_meminfo(command(linux, linux_checks.MEM_PROBES[0]))
-            return m["Cached"] - m.get("Unevictable", 0) - m.get("Dirty", 0) - m.get("Writeback", 0)
+            parts = ("Cached", "Buffers", "Unevictable", "Dirty", "Writeback")
+            c, b, u, d, w = (m.get(k, 0) for k in parts)
+            return c + b - u - d - w, " ".join(f"{k} {v}" for k, v in zip(parts, (c, b, u, d, w), strict=True))
 
         seen = f"free blocks of order >= {BUSYBOX_ORDER}: {reads} reads"
         take_large()
@@ -929,14 +934,16 @@ def test_page_cache_reclaim(linux):
         # The reclaim: a drop at its first look that frees the page cache, and a block back.
         # The kernel's own reclaim frees a part of the cache at its watermarks, never most of
         # it: what is left says the drop happened, as a block back alone can't
-        cache = droppable()
-        assert cache >= RECLAIM_DROPPABLE_MIN, f"{seen}: {cache} kB of droppable page cache"
+        cache, parts = droppable()
+        assert cache >= RECLAIM_DROPPABLE_MIN, f"{seen}: {cache} kB of droppable page cache ({parts})"
         mark = len(soc.uart_received())
         command(linux, f"{linux_checks.SYSMON_START} -v -n {2 * RECLAIM_EVERY}")
         dropped = wait_console(linux, RECLAIM_DROPPED, mark)
         wait_console(linux, "sysmon: stopped", mark)
-        after, cache_after = free_large(linux), droppable()
-        RECLAIM[linux.how] = seen = f"{seen}, after sysmon's drop {after} (droppable {cache} -> {cache_after} kB)"
+        after, (cache_after, parts_after) = free_large(linux), droppable()
+        RECLAIM[linux.how] = seen = (
+            f"{seen}, after sysmon's drop {after} (droppable {cache} kB: {parts} -> {cache_after} kB: {parts_after})"
+        )
         assert cache_after * 4 <= cache, f"{seen}: {dropped[-300:]}"
         assert after > 0, f"{seen}: {dropped[-300:]}"
     finally:
