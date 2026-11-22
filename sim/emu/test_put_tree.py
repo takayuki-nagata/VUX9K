@@ -184,7 +184,8 @@ def test_put_tree_on_the_second_stage(emu_tool, tmp_path):
     files["LINUX/BIN/HELLO"] = b"#!/bin/sh\necho hello\n"
     write_tree(tmp_path, files)
     out = tool("put-tree", str(tmp_path), "VUX9K")
-    assert out.count("[PUT] OK") == 3 and "[TREE] 3 put" in out, out
+    assert "[PUT] VUX9K/LINUX/IMAGE: OK 1300 bytes" in out, out
+    assert out.count("[PUT] VUX9K/") == 3 and "[TREE] 3 put" in out, out
     ser = EmuSerial(soc, timeout=0.05)
     for rel, data in files.items():
         got = vux_tool.s2_cmd(ser, f"crc VUX9K/{rel}")
@@ -205,9 +206,14 @@ def test_put_tree_on_the_second_stage(emu_tool, tmp_path):
 
 def test_put_tree_leaves_the_second_stage_to_install(emu_tool, tmp_path):
     soc, tool = emu_tool
-    write_tree(tmp_path, {"VUX9K/STAGE2.BIN": b"not a second stage", "VUX9K/APPS/A.BIN": b"a"})
+    write_tree(
+        tmp_path, {"VUX9K/STAGE2.BIN": b"not a second stage", "VUX9K/APPS/A.BIN": b"a", "VUX9K/APPS/EMPTY.TXT": b""}
+    )
     out = tool("put-tree", str(tmp_path))
     assert "[SKIP] VUX9K/STAGE2.BIN: install-stage2" in out and "[TREE] 1 put" in out, out
+    # The second stage's put refuses a length of 0 (fw_common's upload_v2_vectors/empty.txt):
+    # an empty file is left out, not the tree stopped half put (seen on the board)
+    assert "[SKIP] VUX9K/APPS/EMPTY.TXT: empty" in out, out
     assert vux_tool.s2_cmd(EmuSerial(soc, timeout=0.05), "cat VUX9K/APPS/A.BIN") == "a\n"
     assert vux_tool.s2_cmd(EmuSerial(soc, timeout=0.05), "ls VUX9K/STAGE2.BIN").split()[1] == str(len(stage2()))
 

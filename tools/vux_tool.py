@@ -891,7 +891,8 @@ class S2Card:
         return int(m.group(1), 16), int(m.group(2))
 
     def put(self, path, data):
-        return put(self.ser, path, data, timeout=self.put_timeout)
+        line = put(self.ser, path, data, timeout=self.put_timeout)
+        return f"[PUT] {path}: {line.removeprefix('[PUT] ')}"
 
 
 def put_files(card, files, force=False, on_put=None):
@@ -1751,6 +1752,9 @@ def cmd_put_tree(args):
     for path in [p for p in files if p.upper() == PUT_TREE_INSTALLED]:
         del files[path]
         print(f"[SKIP] {path}: install-stage2 installs the second stage")
+    for path in [p for p, data in files.items() if not data]:
+        del files[path]
+        print(f"[SKIP] {path}: empty (the second stage's put can't make an empty file)")
     ser = open_port(args.port, baudrate=args.baud)
     try:
         enter_s2(ser)
@@ -1909,7 +1913,7 @@ def main():
         description="Every file below SRC goes to DEST on the card (8.3 names), the directories made as "
         "needed. A file whose size and CRC-32 the card's already has is skipped (the second stage's crc, "
         "v14 on; an older one sends every file). Files only on the card are left as they are; "
-        "\\VUX9K\\STAGE2.BIN is left to install-stage2.",
+        "\\VUX9K\\STAGE2.BIN is left to install-stage2, and empty files are left out (put can't make them).",
     )
     sub_tree.add_argument("src", help="the host's directory (e.g. a dist's sd, a kernel's VUX9K)")
     sub_tree.add_argument("dest", nargs="?", default="", help="directory on the card (default: the root)")
