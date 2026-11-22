@@ -197,6 +197,20 @@ A memory test that fails at a commit is therefore that commit's layout, and fail
 every build of it: a green rerun is no longer evidence. Compare two builds with `sha256sum` of
 `Image` and `rootfs.cpio`; if they differ, `cmp -l` and System.map find where.
 
+The emulator is deterministic too: the same Image gives the same cycle counts, memory table and
+outcome on every run (the measurement table of two whole runs of `test_linux.py` the same, and
+of six runs with `PYTHONHASHSEED` 0 to 4). But one layout says little about the margin: the
+tests near the memory's edge (a pipe's blocks, the reclaim; "Memory budget") pass or fail on
+how a build's timing falls, and any change to the initramfs or the kernel (a commit's
+`git describe` in `/etc/os-release` among them) moves it. **`make linux-sweep`**
+(`scripts/linux_sweep.py`) builds the commit `SWEEP_COUNT` times (8) with
+`LINUX_SOURCE_DATE_EPOCH` = its time + k, which changes the banner's date and every file's
+mtime and no code, runs the tests on each (`SWEEP_K`: pytest's `-k`, e.g. `stage2`) and lists
+the failures per build and per test (`build/linux-sweep/summary.json`); then it builds the
+commit's own Image again. On 2026-11-22 (V9c), 2 of 8 such builds failed a test at
+`[stage2]`: a pipe's exec that found no block of order 5, and the reclaim test's premise
+(since fixed). A build that fails, fails on each of its runs.
+
 ## The SD card
 
 - The SoC's SD port (`0x4000_2000`: data, CS, busy, divider; README's address map) is driven by

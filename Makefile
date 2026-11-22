@@ -39,7 +39,7 @@ HACK_BUILD_DIR := $(BUILD_DIR)/hack
 ZEPHYR_BUILD_DIR ?= $(BUILD_DIR)/zephyr
 SYNTH_DIR := $(BUILD_DIR)/synth
 
-.PHONY: all hello apps micropython-src linux-src linux-rootfs linux linux-dist test-linux-emu test-sysmon-host test-fatcheck-host test-vuxlink-host prev-release build-micropython sim-stage2 sim-zephyr-demo-gls sim-hw-suite-emu lint-rtl check-rtl-syntax coverage-fcov mutation act4-elfs test-act4 test-act4-gls test-act4-emu test-isa-waits emu emu-py emu-test emu-bench test-isa-emu test-emu test-fw-host test-fat firmware-size coverage-fw coverage-rust coverage-rust-tool sim-lockstep sim-lockstep-slow veryl check check-paths fmt test test-ci test-hw test-hw-dist test-hw-irq-echo test-hw-irq-echo-dist test-hw-linux test-hw-linux-dist test-hw-upgrade dist check-dist test-hardware build synth-top pnr bitstream build-hw prog-sram prog-flash clean venv setup firmware hwtest hw-smoke sim-unit sim-psram-contract sim-psram-icarus sim-unit-random sim-boot sim-soc sim test-isa test-isa-gls zephyr-bc-lib build-zephyr build-zephyr-demo build-zephyr-irq-echo sim-zephyr-repl sim-zephyr-demo-rtl sim-zephyr-irq-echo-rtl sim-zephyr submodule-sync install-hack-tools build-hack sim-hack-emu sim-hack-pytest sim-hack-rtl sim-hack sim-hw-flow sim-gls-hw-flow sim-soc-fast sim-soc-fast-icarus sim-soc-gls-fast sim-gls-unit sim-gls sim-soc-mmio sim-sd-quirks sim-hw-flow-icarus test-slow test-sim sta coverage eqy timing FORCE
+.PHONY: all hello apps micropython-src linux-src linux-rootfs linux linux-dist linux-sweep test-linux-emu test-sysmon-host test-fatcheck-host test-vuxlink-host prev-release build-micropython sim-stage2 sim-zephyr-demo-gls sim-hw-suite-emu lint-rtl check-rtl-syntax coverage-fcov mutation act4-elfs test-act4 test-act4-gls test-act4-emu test-isa-waits emu emu-py emu-test emu-bench test-isa-emu test-emu test-fw-host test-fat firmware-size coverage-fw coverage-rust coverage-rust-tool sim-lockstep sim-lockstep-slow veryl check check-paths fmt test test-ci test-hw test-hw-dist test-hw-irq-echo test-hw-irq-echo-dist test-hw-linux test-hw-linux-dist test-hw-upgrade dist check-dist test-hardware build synth-top pnr bitstream build-hw prog-sram prog-flash clean venv setup firmware hwtest hw-smoke sim-unit sim-psram-contract sim-psram-icarus sim-unit-random sim-boot sim-soc sim test-isa test-isa-gls zephyr-bc-lib build-zephyr build-zephyr-demo build-zephyr-irq-echo sim-zephyr-repl sim-zephyr-demo-rtl sim-zephyr-irq-echo-rtl sim-zephyr submodule-sync install-hack-tools build-hack sim-hack-emu sim-hack-pytest sim-hack-rtl sim-hack sim-hw-flow sim-gls-hw-flow sim-soc-fast sim-soc-fast-icarus sim-soc-gls-fast sim-gls-unit sim-gls sim-soc-mmio sim-sd-quirks sim-hw-flow-icarus test-slow test-sim sta coverage eqy timing FORCE
 
 all: test-ci
 
@@ -638,6 +638,16 @@ test-isa-emu: emu-py
 # the board's test, against the emulator's CLI (emu-py builds it) with make linux-dist's tree
 test-linux-emu: emu-py firmware linux-dist test-sysmon-host test-fatcheck-host test-vuxlink-host
 	VUX9K_LINUX_TEST=1 VUX9K_REQUIRE_FAT_TOOLS=1 $(PYTHON) -m pytest -s sim/emu/test_linux.py
+
+# The Linux tests on SWEEP_COUNT builds of this commit that differ only in their date
+# (scripts/linux_sweep.py: LINUX_SOURCE_DATE_EPOCH = the commit's time + k): the memory's layout
+# moves from one to the next, and the tests near its edge show how often they fail. SWEEP_K is
+# pytest's -k (empty: every test). Not in any tier: a build and a run each, ~20 min a build for
+# the whole file (docs/agents/linux.md, "Reproducible builds")
+SWEEP_COUNT ?= 8
+SWEEP_K ?=
+linux-sweep: emu-py firmware
+	$(PYTHON) scripts/linux_sweep.py --count $(SWEEP_COUNT) $(if $(SWEEP_K),-k "$(SWEEP_K)")
 
 # sysmon's logic (linux_workspace/userland/sysmon/src/: its parsers, the bar, the loop on a fake
 # system) on the host; test-linux-emu runs it, as CI's linux job does
