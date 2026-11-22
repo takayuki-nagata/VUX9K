@@ -187,6 +187,13 @@ one build passed on the next build of that commit:
 - The initramfs' cpio held each file's mtime and inode number. buildroot's `BR2_REPRODUCIBLE`
   (the defconfig) touches every target file to `SOURCE_DATE_EPOCH` (the same commit time,
   exported by `linux-rootfs`) and writes the cpio with `--reproducible`.
+- A FLAT program's header holds its build date (bFLT `build_date`), which elf2flt takes from
+  `SOURCE_DATE_EPOCH` when it links the program. buildroot doesn't link every package again
+  (its own busybox, and a program whose make sees nothing new), so a program kept the date of
+  whichever earlier build linked it: the same commit and epoch gave another `init`, `vuxctl`,
+  busybox or bbedit after other builds (one Image in the date sweep below, 2026-11-22). And CI
+  caches `build/buildroot`. `board/post-build.sh` sets every FLAT file's `build_date`, in the
+  initramfs and in `images/sd/`, to the build's `SOURCE_DATE_EPOCH`.
 - What still follows the commit, as it should: `/etc/os-release`'s version (`git describe
   --dirty`) and the banner's date. The toolchain's own version in the banner (`Buildroot <git
   describe>`) is the commit `build/buildroot` was first built at (CI caches it).

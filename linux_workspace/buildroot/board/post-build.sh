@@ -14,6 +14,19 @@ mkdir -p "$1/mnt/sd" "$1/run" "$1/root"
 # login user's shell writes the card's pylib's /run/pylib.ver there
 chmod 1777 "$1/run"
 
+# Every FLAT program's build date (its bFLT header's build_date, at offset 40) set to this
+# build's SOURCE_DATE_EPOCH (the Makefile's, buildroot's BR2_REPRODUCIBLE), in the initramfs and
+# on the card (images/sd/): elf2flt writes the epoch of the build that links a program, and
+# buildroot doesn't link every package again, so a program could carry an earlier build's date
+# and the same commit and epoch give other bytes after other builds (docs/agents/linux.md,
+# "Reproducible builds")
+E=${SOURCE_DATE_EPOCH:?}
+DATE=$(printf '\\%03o\\%03o\\%03o\\%03o' $((E >> 24 & 255)) $((E >> 16 & 255)) $((E >> 8 & 255)) $((E & 255)))
+find "$1" "${BINARIES_DIR:?}/sd" -type f | while read -r f; do
+	[ "$(head -c 4 "$f")" = bFLT ] || continue
+	printf "$DATE" | dd of="$f" bs=1 seek=40 count=4 conv=notrunc status=none
+done
+
 # The system's name and version (VUX9K_VERSION: the Makefile's linux-rootfs exports `git
 # describe`, as make linux-dist's MANIFEST.json has it in git_describe): /etc/os-release in
 # place of buildroot's (its usr/lib/os-release, with the link in /etc to it, kept so), and the
