@@ -24,6 +24,10 @@ BR2_PTHREADS_NONE=y
 # BR2_UCLIBC_INSTALL_UTILS is not set
 BR2_PACKAGE_BUSYBOX_CONFIG="$(BR2_EXTERNAL_VUX9K_PATH)/board/busybox.config"
 BR2_DOWNLOAD_FORCE_CHECK_HASHES=y
+# The same commit builds the same rootfs.cpio (the Makefile's SOURCE_DATE_EPOCH on every file,
+# the cpio's inodes numbered in order): the kernel's Image holds it (docs/agents/linux.md,
+# "Reproducible builds")
+BR2_REPRODUCIBLE=y
 # buildroot's qemu patches, then this tree's (board/patches/<package>/)
 BR2_GLOBAL_PATCH_DIR="board/qemu/patches $(BR2_EXTERNAL_VUX9K_PATH)/board/patches"
 BR2_TARGET_GENERIC_HOSTNAME="vux9k"

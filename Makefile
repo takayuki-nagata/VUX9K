@@ -438,6 +438,11 @@ VUX9K_BR_PACKAGES = vux9k-bbtools vux9k-fatcheck vux9k-init vux9k-memprobe vux9k
 # `git describe` as make linux-dist's MANIFEST.json (git_describe). post-build runs on every
 # build, so the initramfs follows each commit (and the Image is linked again)
 linux-rootfs: export VUX9K_VERSION = $(shell git describe --tags --always --dirty)
+# The commit's time, for buildroot's BR2_REPRODUCIBLE (every rootfs file's mtime, so the cpio's)
+# and the kernel's banner: the same commit builds the same Image (docs/agents/linux.md,
+# "Reproducible builds")
+LINUX_SOURCE_DATE_EPOCH := $(shell git log -1 --format=%ct)
+linux-rootfs: export SOURCE_DATE_EPOCH = $(LINUX_SOURCE_DATE_EPOCH)
 linux-rootfs: $(BUILDROOT_STAMP)
 	$(BUILDROOT_MAKE) vux9k_nommu_defconfig
 	$(BUILDROOT_MAKE) $(addsuffix -rebuild,$(VUX9K_BR_PACKAGES))
@@ -450,8 +455,14 @@ linux-rootfs: $(BUILDROOT_STAMP)
 # dependencies are off is left out of .config altogether).
 LINUX_OUT = $(BUILD_DIR)/linux
 LINUX_FRAGMENT = linux_workspace/kernel/vux9k_nommu.config
+# The banner's #N, user@host and date fixed (Kbuild's own: a count of the links in this build
+# directory, the container's name, the time of the link): their lengths moved .data, and so
+# every pc-relative reference to it in .text, from one build of a commit to the next
+LINUX_BUILD_TIMESTAMP := $(shell LC_ALL=C TZ=UTC date -d @$(LINUX_SOURCE_DATE_EPOCH))
 LINUX_MAKE = $(MAKE) -C $(LINUX_DIR) O=$(CURDIR)/$(LINUX_OUT) ARCH=riscv \
-	CROSS_COMPILE=$(CURDIR)/$(BUILDROOT_OUT)/host/bin/riscv32-buildroot-linux-uclibc-
+	CROSS_COMPILE=$(CURDIR)/$(BUILDROOT_OUT)/host/bin/riscv32-buildroot-linux-uclibc- \
+	KBUILD_BUILD_VERSION=1 KBUILD_BUILD_USER=vux9k KBUILD_BUILD_HOST=vux9k \
+	KBUILD_BUILD_TIMESTAMP='$(LINUX_BUILD_TIMESTAMP)'
 # This tree's kernel patches (linux_workspace/kernel/patches/*.patch, in name order, patch -p1)
 # go onto a fresh unpack of the tarball, once: the stamp names the set's hash, and a tree that
 # holds another set is unpacked again (docs/agents/linux.md, "Kernel patches")

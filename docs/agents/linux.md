@@ -173,6 +173,29 @@ small, and prefer an upstream driver and binding where one fits (the UART is ups
 - 0002 and 0004 both change `drivers/mmc/host/mmc_spi.c` (0002 the request size near the top,
   0004 the read path): 0004 is made against the file with 0002 applied.
 
+## Reproducible builds
+
+The same commit builds the same `Image`, byte for byte, however often `make linux` runs and on
+whichever machine (V9c, 2026-11). Before, each build differed, and a memory test that failed on
+one build passed on the next build of that commit:
+- Kbuild's banner (`uname -v`) held a count of the links in `build/linux/` (`#12`, `#13`, ...),
+  the builder's user@host (in CI's container, its random name) and the time of the link. The
+  banner is in `.data`: one more digit moved what follows it, and with it every pc-relative
+  (`auipc`) reference from `.text`. The Makefile now sets `KBUILD_BUILD_VERSION=1`,
+  `KBUILD_BUILD_USER`/`HOST=vux9k` and `KBUILD_BUILD_TIMESTAMP` to the commit's time
+  (`git log -1 --format=%ct`, as `SOURCE_DATE_EPOCH`).
+- The initramfs' cpio held each file's mtime and inode number. buildroot's `BR2_REPRODUCIBLE`
+  (the defconfig) touches every target file to `SOURCE_DATE_EPOCH` (the same commit time,
+  exported by `linux-rootfs`) and writes the cpio with `--reproducible`.
+- What still follows the commit, as it should: `/etc/os-release`'s version (`git describe
+  --dirty`) and the banner's date. The toolchain's own version in the banner (`Buildroot <git
+  describe>`) is the commit `build/buildroot` was first built at (CI caches it).
+- With nothing changed, a second `make linux` no longer links the kernel again.
+
+A memory test that fails at a commit is therefore that commit's layout, and fails again on
+every build of it: a green rerun is no longer evidence. Compare two builds with `sha256sum` of
+`Image` and `rootfs.cpio`; if they differ, `cmp -l` and System.map find where.
+
 ## The SD card
 
 - The SoC's SD port (`0x4000_2000`: data, CS, busy, divider; README's address map) is driven by
