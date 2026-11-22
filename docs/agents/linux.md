@@ -195,6 +195,10 @@ one build passed on the next build of that commit:
   busybox or bbedit after other builds (one Image in the date sweep below, 2026-11-22). And CI
   caches `build/buildroot`. `board/post-build.sh` sets every FLAT file's `build_date`, in the
   initramfs and in `images/sd/`, to the build's `SOURCE_DATE_EPOCH`.
+- The card's busyboxes (package `vux9k-bbtools`) showed in their banner the time kconfig last
+  wrote each one's configuration, the `SOURCE_DATE_EPOCH` of the build where its fragment
+  last changed. They are built with `KCONFIG_NOTIMESTAMP=1`, as buildroot builds its own
+  busybox under `BR2_REPRODUCIBLE` (`BusyBox v1.38.0 ()`).
 - What still follows the commit, as it should: `/etc/os-release`'s version (`git describe
   --dirty`) and the banner's date. The toolchain's own version in the banner (`Buildroot <git
   describe>`) is the commit `build/buildroot` was first built at (CI caches it).

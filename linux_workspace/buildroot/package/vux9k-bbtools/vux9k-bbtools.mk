@@ -38,10 +38,13 @@ endef
 VUX9K_BBTOOLS_POST_PATCH_HOOKS += VUX9K_BBTOOLS_BUSYBOX_PATCHES
 
 # package/busybox/busybox.mk's BUSYBOX_MAKE_ENV and BUSYBOX_MAKE_OPTS, without the install's;
-# then flthdr.sh's check of each one's exec against its order (VUX9K_BBTOOLS_ORDERS), which
+# its KCONFIG_NOTIMESTAMP too (BR2_REPRODUCIBLE): without it each one's banner (`BusyBox
+# v1.38.0 (date)`) held the time kconfig last wrote its configuration, which a build does only
+# when the fragments change, so the same commit gave other bytes after other builds
+# (docs/agents/linux.md, "Reproducible builds"); then flthdr.sh's check of each one's exec against its order (VUX9K_BBTOOLS_ORDERS), which
 # stops the build above it, and its table (each one's size, `flthdr -p` and block)
 define VUX9K_BBTOOLS_BUILD_CMDS
-	$(TARGET_MAKE_ENV) CFLAGS="$(TARGET_CFLAGS)" CFLAGS_busybox="" \
+	$(TARGET_MAKE_ENV) CFLAGS="$(TARGET_CFLAGS)" CFLAGS_busybox="" KCONFIG_NOTIMESTAMP=1 \
 		$(MAKE) -C $(VUX9K_BBTOOLS_TOOLS_DIR) \
 		BBTOOLS_SRC=$(@D) BBTOOLS_OUT=$(VUX9K_BBTOOLS_OUT) \
 		AR="$(TARGET_AR)" NM="$(TARGET_NM)" RANLIB="$(TARGET_RANLIB)" CC="$(TARGET_CC)" \
