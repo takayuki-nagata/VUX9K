@@ -146,6 +146,8 @@ RECLAIM_READS = tuple(
 # The processes that hold the free blocks of BUSYBOX_ORDER and up that the reads left (each a
 # copy of busybox, one such block), at most
 RECLAIM_HOLDERS = 12
+# What sysmon -v says of each drop
+RECLAIM_DROPPED = "sysmon: dropped the page cache"
 # The MPYs that hold free blocks of MPY_ORDER (test_python_from_its_shells_block: all but one;
 # test_python_without_a_block: all), at most; MPY_HELD is what a holder prints once it runs,
 # which its command line doesn't hold
@@ -872,10 +874,13 @@ def test_page_cache_reclaim(linux):
     sysmon running (test_sysmon's last one stopped), 2 MB read from the card, and the free
     blocks of order 6 and up that are left taken by sleeping busyboxes (each dd and each sleep
     is an exec of busybox, which needs such a block itself: the reads can't leave none), none
-    is free. A sysmon with -r 0 (no reclaim) leaves it so for two of its looks; one with the
-    reclaim says it dropped the page cache, and a block is free again while the sleepers still
-    hold theirs. The kernel printed one drop_caches line in all, init's sysmon's 4 at its
-    start."""
+    is free. A sysmon with -r 0 (no reclaim) drops nothing over two of its looks (its -v says
+    every drop). A block may still come back meanwhile: the kernel reclaims page cache itself
+    when the free pages fall below its watermarks (kswapd, and an allocation's direct reclaim;
+    linux.md, "Memory budget"), so the blocks it frees are taken by more sleepers again before
+    the next sysmon. That one, with the reclaim, says it dropped the page cache, and a block is
+    free again while the sleepers still hold theirs. The kernel printed one drop_caches line in
+    all, init's sysmon's 4 at its start."""
     soc = linux.soc
     mark = len(soc.uart_received())
     command(linux, f"{linux_checks.ROOT} kill {sysmon_pid(linux)}")
@@ -890,23 +895,30 @@ def test_page_cache_reclaim(linux):
                 break
             assert "256+0 records in" in command(linux, line)
             reads += 1
-        while free_large(linux) and len(holders) < RECLAIM_HOLDERS:
-            holders.append(background(linux, "sleep 600"))
-        buddyinfo = command(linux, linux_checks.MEM_PROBES[1])
-        seen = f"free blocks of order >= {BUSYBOX_ORDER}: {reads} reads, {len(holders)} sleepers"
-        RECLAIM[linux.how] = seen
-        assert sum(linux_checks.parse_buddyinfo(buddyinfo)[BUSYBOX_ORDER:]) == 0, f"{seen}: {buddyinfo}"
-        # No reclaim: nothing comes back
+
+        def take_large() -> None:
+            while free_large(linux) and len(holders) < RECLAIM_HOLDERS:
+                holders.append(background(linux, "sleep 600"))
+            buddyinfo = command(linux, linux_checks.MEM_PROBES[1])
+            assert sum(linux_checks.parse_buddyinfo(buddyinfo)[BUSYBOX_ORDER:]) == 0, f"{seen}: {buddyinfo}"
+
+        seen = f"free blocks of order >= {BUSYBOX_ORDER}: {reads} reads"
+        take_large()
+        seen = RECLAIM[linux.how] = f"{seen}, {len(holders)} sleepers"
+        # No reclaim: no drop
         mark = len(soc.uart_received())
         command(linux, f"{linux_checks.SYSMON_START} -r 0 -v -n {2 * RECLAIM_EVERY}")
-        wait_console(linux, "sysmon: stopped", mark)
-        without = free_large(linux)
-        RECLAIM[linux.how] = seen = f"{seen}; free blocks after sysmon -r 0 {without}"
-        assert without == 0, seen
+        out = wait_console(linux, "sysmon: stopped", mark)
+        assert RECLAIM_DROPPED not in out, out[-300:]
+        # What the kernel's own reclaim brought back meanwhile, taken again
+        before = len(holders)
+        seen = RECLAIM[linux.how] = f"{seen}; free blocks after sysmon -r 0 {free_large(linux)}"
+        take_large()
+        seen = RECLAIM[linux.how] = f"{seen}, {len(holders) - before} more sleepers"
         # The reclaim: a drop at its first look, and a block back
         mark = len(soc.uart_received())
         command(linux, f"{linux_checks.SYSMON_START} -v -n {2 * RECLAIM_EVERY}")
-        dropped = wait_console(linux, "sysmon: dropped the page cache", mark)
+        dropped = wait_console(linux, RECLAIM_DROPPED, mark)
         wait_console(linux, "sysmon: stopped", mark)
         after = free_large(linux)
         RECLAIM[linux.how] = seen = f"{seen}, after sysmon's drop {after}"

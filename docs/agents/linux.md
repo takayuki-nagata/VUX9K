@@ -767,13 +767,21 @@ paths (`test_linux.py`'s `test_record_measurements`), the board's `hw_linux.py` 
     it reads open and reads it again from offset 0 (seq_file writes it anew), without the
     path walk of an open. A card read that breaks the blocks takes seconds; a person typing
     the next command leaves sysmon those 3 s (the tests wait for it: `wait_large`).
-  - The kernel itself never drops it; the price is that the next exec of a program on the
-    card reads it from the card again. With sysmon stopped nothing reclaims:
-    `test_linux.py`'s `test_sysmon` starts one again from the shell at its end.
-    `test_page_cache_reclaim` stops it, reads 2 MB from the card, has sleeping busyboxes take
-    the free blocks of order 6 and up that are left (every dd or sleep is an exec of busybox,
-    which needs such a block: reads alone can't leave none), and wants none back from a
-    `sysmon -r 0`, then one back with sysmon's `dropped the page cache` line.
+  - The kernel reclaims page cache too, but only to its watermarks: when the free pages fall
+    below `low` (83 pages here; `min` 67, `high` 99, from `min_free_kbytes`), kswapd frees the
+    LRU's clean pages back to `high`, and an allocation that finds none free first reclaims
+    some itself (direct reclaim; an order above 3 tries once). That keeps ~400 kB free, not a
+    block of order 6: which pages it frees, and so whether two of them make a larger block, is
+    up to the LRU's order (2026-11-22, V9c: `pgsteal_kswapd` ~500 and `pgsteal_direct` ~100
+    pages by `test_page_cache_reclaim`, and in one build in four a block of order 6 came back
+    that way while a `sysmon -r 0` ran). sysmon's drop takes the whole clean cache; the price is
+    that the next exec of a program on the card reads it from the card again. With sysmon
+    stopped only the kernel's reclaim runs: `test_linux.py`'s `test_sysmon` starts one again from
+    the shell at its end. `test_page_cache_reclaim` stops it, reads 2 MB from the card, has
+    sleeping busyboxes take the free blocks of order 6 and up that are left (every dd or sleep
+    is an exec of busybox, which needs such a block: reads alone can't leave none), wants no
+    drop from a `sysmon -r 0`, takes what the kernel's reclaim gave back meanwhile with more
+    sleepers, then wants one back with sysmon's `dropped the page cache` line.
 - **The card's busyboxes stay at order 5** (bbawk at 6; "Text tools and vi"), and their build
   stops above it: the processes of a pipe (`grep x F | sort | uniq -c`) each hold their block
   at once, and after the card's reads the free memory is in pieces, many of order 5 and below
