@@ -175,8 +175,9 @@ small, and prefer an upstream driver and binding where one fits (the UART is ups
 
 ## Reproducible builds
 
-The same commit builds the same `Image`, byte for byte, however often `make linux` runs and on
-whichever machine (V9c, 2026-11). Before, each build differed, and a memory test that failed on
+The same commit builds the same `Image`, byte for byte, however often `make linux` runs and
+whatever was built before (2026-11-22), with the same `build/buildroot` (its toolchain's
+version is in the banner: below). Before, each build differed, and a memory test that failed on
 one build passed on the next build of that commit:
 - Kbuild's banner (`uname -v`) held a count of the links in `build/linux/` (`#12`, `#13`, ...),
   the builder's user@host (in CI's container, its random name) and the time of the link. The
@@ -214,7 +215,7 @@ how a build's timing falls, and any change to the initramfs or the kernel (a com
 `LINUX_SOURCE_DATE_EPOCH` = its time + k, which changes the banner's date and every file's
 mtime and no code, runs the tests on each (`SWEEP_K`: pytest's `-k`, e.g. `stage2`) and lists
 the failures per build and per test (`build/linux-sweep/summary.json`); then it builds the
-commit's own Image again. On 2026-11-22 (V9c), 2 of 8 such builds failed a test at
+commit's own Image again. On 2026-11-22, 2 of 8 such builds failed a test at
 `[stage2]`: a pipe's exec that found no block of order 5, and the reclaim test's premise
 (since fixed). A build that fails, fails on each of its runs.
 
@@ -793,7 +794,7 @@ paths (`test_linux.py`'s `test_record_measurements`), the board's `hw_linux.py` 
     LRU's clean pages back to `high`, and an allocation that finds none free first reclaims
     some itself (direct reclaim; an order above 3 tries once). That keeps ~400 kB free, not a
     block of order 6: which pages it frees, and so whether two of them make a larger block, is
-    up to the LRU's order (2026-11-22, V9c: `pgsteal_kswapd` ~500 and `pgsteal_direct` ~100
+    up to the LRU's order (2026-11-22: `pgsteal_kswapd` ~500 and `pgsteal_direct` ~100
     pages by `test_page_cache_reclaim`, and in one build in four a block of order 6 came back
     that way while a `sysmon -r 0` ran). sysmon's drop takes the whole clean cache; the price is
     that the next exec of a program on the card reads it from the card again. With sysmon

@@ -24,10 +24,15 @@ change only costs hours of the one CI machine, and the test that can see it may 
 | The branch touches | Run | Not needed for it alone |
 |---|---|---|
 | `linux_workspace/` only (the kernel's fragment, patches and device tree, buildroot's tree, `userland/`) | `make linux-dist test-linux-emu` on each change that builds; at the end, the board's `make test-hw-linux-dist` with that `linux-dist` (CI's `linux` job does the same two targets) | `test-sim`, `test-slow`, `dist`: none of them builds or boots Linux, and `pack.fs` doesn't change |
-| The Linux test scripts (`scripts/hw_linux.py`, `scripts/make_linux_dist.py`, `sim/integration/linux_checks.py`, `sim/emu/test_linux.py`) | the above, and their unit tests: `pytest sim/emu/test_hw_dist.py sim/emu/test_make_linux_dist.py` | `test-sim`'s RTL and GLS runs |
+| The Linux test scripts (`scripts/hw_linux.py`, `scripts/make_linux_dist.py`, `scripts/linux_sweep.py`, `sim/integration/linux_checks.py`, `sim/emu/test_linux.py`) | the above, and their unit tests: `pytest sim/emu/test_hw_dist.py sim/emu/test_make_linux_dist.py sim/emu/test_linux_sweep.py` | `test-sim`'s RTL and GLS runs |
 | `emu/`, the card models (`sim/integration/sdcard_protocol.py`), `sim/sd_transcripts/`, `firmware/`, `tools/`, other `scripts/` and `sim/` | `make test-sim` (plus `test-linux-emu` when Linux boots on what changed: the emulator's devices, the second stage's `linux`) | `test-slow`, unless a row of sync-points.md asks for one of its targets |
 | `soc/` (RTL), the cocotb harness (`sim/runners/`, `soc_env.py`, `tb_soc_top.sv`), `Veryl.toml`, a submodule | `make test-sim`, then at the end of the branch `make test-slow` (GLS, Icarus, the long lockstep), `make timing` and the board's `hw-smoke` | — |
 | `docs/`, the agent guides | `make check` (it checks the guides' paths and cited sections) | everything else |
+
+`make linux-sweep` is in no tier: the Linux tests on several builds of one commit that differ
+only in their date (linux.md, "Reproducible builds"). Run it by hand when a change is about the
+memory's margin (the tests near its edge), and to check that a memory test's fix holds on more
+than the one layout a commit builds.
 
 The board tier follows the same rule: `test-hw-dist` when the stages, the bitstream or the
 card's files change, `test-hw-linux-dist` when the kernel or its userland does. A stage that

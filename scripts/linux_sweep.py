@@ -22,6 +22,7 @@ import argparse
 import hashlib
 import json
 import os
+import signal
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
@@ -30,7 +31,7 @@ from dataclasses import asdict, dataclass, field
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 IMAGE = os.path.join(REPO_ROOT, "build", "linux", "arch", "riscv", "boot", "Image")
 TESTS = "sim/emu/test_linux.py"
-# A build takes ~3 min on the remote host, the whole test file ~18 min
+# A build takes minutes, the whole test file ~18 min (2 vCPUs)
 BUILD_TIMEOUT_S = 3600
 TEST_TIMEOUT_S = 3600
 
@@ -40,17 +41,28 @@ def commit_time() -> int:
     return int(subprocess.run(git, cwd=REPO_ROOT, check=True, capture_output=True, text=True).stdout.strip())
 
 
+def run_group(cmd: list[str], log, timeout: float, env: dict[str, str] | None = None) -> int | None:
+    """cmd in a process group of its own, its output to log; its exit status, or None after
+    timeout seconds, when the whole group is killed (make's and pytest's children with it,
+    which would otherwise go on writing build/ under the next build)."""
+    proc = subprocess.Popen(cmd, cwd=REPO_ROOT, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+    try:
+        return proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait()
+        return None
+
+
 def build(make: str, epoch: int | None, log_path: str) -> bool:
     cmd = [make, "--no-print-directory", "linux-dist"]
     if epoch is not None:
         cmd.append(f"LINUX_SOURCE_DATE_EPOCH={epoch}")
     with open(log_path, "w") as log:
-        try:
-            done = subprocess.run(cmd, cwd=REPO_ROOT, stdout=log, stderr=subprocess.STDOUT, timeout=BUILD_TIMEOUT_S)
-            return done.returncode == 0
-        except subprocess.TimeoutExpired:
+        rc = run_group(cmd, log, BUILD_TIMEOUT_S)
+        if rc is None:
             log.write(f"\nlinux_sweep: build timed out after {BUILD_TIMEOUT_S} s\n")
-            return False
+        return rc == 0
 
 
 @dataclass
@@ -78,9 +90,7 @@ def run_tests(select: str | None, run_dir: str) -> tuple[list[str], str]:
         cmd += ["-k", select]
     env = dict(os.environ, VUX9K_LINUX_TEST="1", VUX9K_REQUIRE_FAT_TOOLS="1")
     with open(os.path.join(run_dir, "test.log"), "w") as log:
-        try:
-            subprocess.run(cmd, cwd=REPO_ROOT, env=env, stdout=log, stderr=subprocess.STDOUT, timeout=TEST_TIMEOUT_S)
-        except subprocess.TimeoutExpired:
+        if run_group(cmd, log, TEST_TIMEOUT_S, env) is None:
             return ["(timed out)"], "timeout"
     if not os.path.exists(junit):
         return ["(no results)"], "no results"
@@ -88,14 +98,14 @@ def run_tests(select: str | None, run_dir: str) -> tuple[list[str], str]:
     return failed, "passed" if not failed else f"{len(failed)} failed"
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--count", type=int, default=8, help="builds, k = 1..count (default 8)")
     ap.add_argument("--first", type=int, default=1, help="the first k (default 1)")
     ap.add_argument("-k", dest="select", default=None, help="pytest's -k for each run (default: every test)")
     ap.add_argument("--out", default=os.path.join(REPO_ROOT, "build", "linux-sweep"))
     ap.add_argument("--make", default=os.environ.get("MAKE", "make"))
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
     if args.count < 1 or args.count > 64:
         ap.error("--count is 1..64")
 

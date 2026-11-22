@@ -647,7 +647,7 @@ test-linux-emu: emu-py firmware linux-dist test-sysmon-host test-fatcheck-host t
 SWEEP_COUNT ?= 8
 SWEEP_K ?=
 linux-sweep: emu-py firmware
-	$(PYTHON) scripts/linux_sweep.py --count $(SWEEP_COUNT) $(if $(SWEEP_K),-k "$(SWEEP_K)")
+	+$(PYTHON) scripts/linux_sweep.py --make "$(MAKE)" --count $(SWEEP_COUNT) $(if $(SWEEP_K),-k "$(SWEEP_K)")
 
 # sysmon's logic (linux_workspace/userland/sysmon/src/: its parsers, the bar, the loop on a fake
 # system) on the host; test-linux-emu runs it, as CI's linux job does

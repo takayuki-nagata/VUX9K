@@ -22,9 +22,10 @@ chmod 1777 "$1/run"
 # "Reproducible builds")
 E=${SOURCE_DATE_EPOCH:?}
 DATE=$(printf '\\%03o\\%03o\\%03o\\%03o' $((E >> 24 & 255)) $((E >> 16 & 255)) $((E >> 8 & 255)) $((E & 255)))
-find "$1" "${BINARIES_DIR:?}/sd" -type f | while read -r f; do
-	[ "$(head -c 4 "$f")" = bFLT ] || continue
+find "$1" "${BINARIES_DIR:?}/sd" -type f | while IFS= read -r f; do
+	printf bFLT | cmp -s -n 4 - "$f" || continue
 	printf "$DATE" | dd of="$f" bs=1 seek=40 count=4 conv=notrunc status=none
+	touch -d "@$E" "$f"
 done
 
 # The system's name and version (VUX9K_VERSION: the Makefile's linux-rootfs exports `git

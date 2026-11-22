@@ -113,12 +113,13 @@ Delete the tag afterwards (`git push origin :dryrun-1 && git tag -d dryrun-1`).
 
 - **No artifact** (`vux9k-dist-<sha>` or `vux9k-linux-<sha>`: the CI run is older than 90
   days, or it failed): re-run CI for the commit, then test the new artifacts (step 2) and tag
-  again. A rebuild may or may not produce the same `pack.fs`, and never the same Image (the
-  kernel's banner carries its build time); only tested ones are published.
+  again. A rebuild may or may not produce the same `pack.fs`; the Image is the same only from the
+  same cached `build/buildroot` (the banner names the toolchain's commit: docs/agents/linux.md,
+  "Reproducible builds"); only tested ones are published.
 - **`pack.fs` mismatch:** the tag names a bitstream other than CI's for that commit, e.g.
   the board test used a local build. Test the CI artifact itself.
 - **Image mismatch:** the tag names a kernel other than CI's for that commit, e.g. the board
-  test used a local `make linux-dist`. `test-hw-linux-dist` checks that the console prints the
+  test used a local `make linux-dist` (another toolchain build, another banner). `test-hw-linux-dist` checks that the console prints the
   tree's own `Linux version` line, so a run with `--keep-card` fails on another build left on
   the card.
 - To retry a tag, delete it (`git push origin :vX.Y.Z`, `git tag -d vX.Y.Z`) and push it
