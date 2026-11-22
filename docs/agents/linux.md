@@ -190,7 +190,8 @@ one build passed on the next build of that commit:
 - What still follows the commit, as it should: `/etc/os-release`'s version (`git describe
   --dirty`) and the banner's date. The toolchain's own version in the banner (`Buildroot <git
   describe>`) is the commit `build/buildroot` was first built at (CI caches it).
-- With nothing changed, a second `make linux` no longer links the kernel again.
+- `make linux` still links the kernel every time (the userland's `-rebuild` writes the cpio
+  again, newer than vmlinux), to the same bytes.
 
 A memory test that fails at a commit is therefore that commit's layout, and fails again on
 every build of it: a green rerun is no longer evidence. Compare two builds with `sha256sum` of
