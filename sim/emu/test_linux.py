@@ -2036,8 +2036,19 @@ def test_board_script_with_emulator_stalls(tmp_path):
     run_board_script(tmp_path, stall=True)
 
 
+def printable(text: str) -> str:
+    """text with its control characters as escapes, for a property's name and value
+    (test_history's command is the up arrow, ESC [ A): a JUnit XML attribute can't hold them,
+    and pytest writes them as they are."""
+    return "".join(c if c.isprintable() else f"\\x{ord(c):02x}" for c in text)
+
+
 def test_record_measurements(record_property, capsys):
     """Asserts nothing about speed: prints what the tests above measured (run last)."""
+
+    def record(name: str, value: str) -> None:
+        record_property(printable(name), printable(value))
+
     if not (MEASURED or MEMORY or SYSMON_CPU or IDLE_PROFILE or RECLAIM or PASTE or LINK or PYLIB_BOOTS or LAUNCHER):
         pytest.skip("nothing measured")
     with capsys.disabled():
@@ -2049,25 +2060,25 @@ def test_record_measurements(record_property, capsys):
                 f"  {label:<52} {cycles:>15,} cycles ({secs:6.1f} s) {instret:>13,} instret"
                 f"  CPI {cpi:.1f}  {hit_rates(stats)}"
             )
-            record_property(label, f"{cycles} cycles, {instret} instret, {hit_rates(stats)}")
+            record(label, f"{cycles} cycles, {instret} instret, {hit_rates(stats)}")
         for how, pct in SYSMON_CPU.items():
             print(f"  {how}: sysmon's CPU over {IDLE_S} s of an idle shell: {pct:.1f}%")
-            record_property(f"{how}: sysmon CPU", f"{pct:.1f}%")
+            record(f"{how}: sysmon CPU", f"{pct:.1f}%")
         for how, prof in IDLE_PROFILE.items():
             print(f"  {how}: an idle shell over {IDLE_S} s: {prof.report(10)}")
-            record_property(f"{how}: idle busy", f"{100 * prof.busy:.1f}%")
+            record(f"{how}: idle busy", f"{100 * prof.busy:.1f}%")
         for how, text in RECLAIM.items():
             print(f"  {how}: sysmon's reclaim: {text}")
-            record_property(f"{how}: reclaim", text)
+            record(f"{how}: reclaim", text)
         for how, text in LAUNCHER.items():
             print(f"  {how}: the launcher python: {text}")
-            record_property(f"{how}: python", text)
+            record(f"{how}: python", text)
         for how, text in PASTE.items():
             print(f"  {how} paste: {text}")
-            record_property(f"{how} paste", text)
+            record(f"{how} paste", text)
         for how, text in LINK.items():
             print(f"  {how}: {text}")
-            record_property(how, text)
+            record(how, text)
         # What pylib adds to the boot: its extraction at a card's first boot, its look at
         # PYLIB.VER at the next ones, each against the boot without the archive
         ref = PYLIB_BOOTS.get("pylib: without PYLIB.TAR")
@@ -2075,9 +2086,9 @@ def test_record_measurements(record_property, capsys):
             if ref is not None and cycles != ref:
                 added = f"{(cycles - ref) / CLK_HZ:+.1f} s"
                 print(f"  {label}: {added} to the prompt against the boot without PYLIB.TAR")
-                record_property(f"{label}: added", added)
+                record(f"{label}: added", added)
         for how, rows in MEMORY.items():
             print(f"\nnoMMU Linux memory after the boot ({how})")
             for name, value in rows.items():
                 print(f"  {name:<28} {value}")
-                record_property(f"{how}: memory: {name}", value)
+                record(f"{how}: memory: {name}", value)

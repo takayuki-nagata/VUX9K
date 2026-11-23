@@ -88,7 +88,11 @@ class Row:
 def failures(junit: str) -> list[str]:
     """The failed or erred tests of a JUnit XML file (an XPASS of a strict xfail is a failure)."""
     out = []
-    for case in ET.parse(junit).getroot().iter("testcase"):
+    try:
+        root = ET.parse(junit).getroot()
+    except ET.ParseError as e:
+        return [f"(unreadable {os.path.basename(junit)}: {e})"]
+    for case in root.iter("testcase"):
         if case.find("failure") is not None or case.find("error") is not None:
             out.append(case.get("name", "?"))
     return out
