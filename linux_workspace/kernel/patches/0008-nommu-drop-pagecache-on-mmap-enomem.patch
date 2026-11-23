@@ -1,0 +1,199 @@
+From: VUX9K
+Subject: [PATCH] nommu: drop the page cache and retry a mapping that failed
+
+Each exec copies the FLAT executable into one block of contiguous pages
+(binfmt_flat, do_mmap_private()), as does each anonymous mmap, and noMMU
+has no compaction: the page cache from reading the card keeps the free
+blocks of an exec's order split (a pipe of the card's busyboxes needs one
+of order 6 and three of order 5 at once). The allocation is of a costly
+order, so the allocator gives up after one pass of direct reclaim, which
+frees pages in the LRU's order and seldom a whole block. With patch 0007
+the copies share their pageblocks with the page cache only, so dropping
+the cache brings the blocks back.
+
+With vm.nommu_drop_cache 1 (the default; 0 restores upstream's
+behaviour), vm_mmap_pgoff() drops the clean page cache as drop_caches
+does (fs/drop_caches.c's drop_pagecache(), factored out of its handler)
+when do_mmap() has failed with -ENOMEM, logs one line, and tries once
+more. That happens after mmap_write_unlock(), with neither mmap_lock nor
+nommu_region_sem held: iterate_supers() sleeps on each sb->s_umount, and
+drop_pagecache_sb()'s last iput() can evict an inode. The first try is
+quiet (__GFP_NOWARN, no show_mem()); a retry that fails too gives the
+allocation failure's warning and the "Allocation of length" line once.
+This tree's own patch, not sent upstream (docs/agents/linux.md, "Kernel
+patches").
+
+---
+--- a/fs/drop_caches.c
++++ b/fs/drop_caches.c
+@@ -48,6 +48,19 @@
+ 	iput(toput_inode);
+ }
+ 
++/*
++ * Drop the clean, unmapped page cache of every filesystem, as a write of 1
++ * to drop_caches does. Process context, holding no mm or filesystem lock:
++ * iterate_supers() sleeps on each sb->s_umount, and the last iput() can
++ * evict an inode.
++ */
++void drop_pagecache(void)
++{
++	lru_add_drain_all();
++	iterate_supers(drop_pagecache_sb, NULL);
++	count_vm_event(DROP_PAGECACHE);
++}
++
+ static int drop_caches_sysctl_handler(const struct ctl_table *table, int write,
+ 		void *buffer, size_t *length, loff_t *ppos)
+ {
+@@ -59,11 +72,8 @@
+ 	if (write) {
+ 		static int stfu;
+ 
+-		if (sysctl_drop_caches & 1) {
+-			lru_add_drain_all();
+-			iterate_supers(drop_pagecache_sb, NULL);
+-			count_vm_event(DROP_PAGECACHE);
+-		}
++		if (sysctl_drop_caches & 1)
++			drop_pagecache();
+ 		if (sysctl_drop_caches & 2) {
+ 			drop_slab();
+ 			count_vm_event(DROP_SLAB);
+--- a/include/linux/mm.h
++++ b/include/linux/mm.h
+@@ -5124,6 +5124,7 @@
+ bool process_shares_mm(const struct task_struct *p, const struct mm_struct *mm);
+ 
+ void drop_slab(void);
++void drop_pagecache(void);
+ 
+ #ifndef CONFIG_MMU
+ #define randomize_va_space 0
+--- a/mm/internal.h
++++ b/mm/internal.h
+@@ -1141,6 +1141,15 @@
+ static inline void mlock_drain_remote(int cpu) { }
+ #endif /* !CONFIG_MMU */
+ 
++#ifdef CONFIG_MMU
++static inline bool nommu_mmap_enomem(unsigned long len, bool retried)
++{
++	return false;
++}
++#else
++bool nommu_mmap_enomem(unsigned long len, bool retried);
++#endif
++
+ #ifdef CONFIG_NUMA
+ extern int node_reclaim_mode;
+ 
+--- a/mm/nommu.c
++++ b/mm/nommu.c
+@@ -403,6 +403,7 @@
+ }
+ 
+ static int sysctl_nr_trim_pages = CONFIG_NOMMU_INITIAL_TRIM_EXCESS;
++static int sysctl_nommu_drop_cache = 1;
+ 
+ static const struct ctl_table nommu_table[] = {
+ 	{
+@@ -413,8 +414,49 @@
+ 		.proc_handler	= proc_dointvec_minmax,
+ 		.extra1		= SYSCTL_ZERO,
+ 	},
++	{
++		.procname	= "nommu_drop_cache",
++		.data		= &sysctl_nommu_drop_cache,
++		.maxlen		= sizeof(sysctl_nommu_drop_cache),
++		.mode		= 0644,
++		.proc_handler	= proc_dointvec_minmax,
++		.extra1		= SYSCTL_ZERO,
++		.extra2		= SYSCTL_ONE,
++	},
+ };
+ 
++static bool nommu_drop_cache_enabled(void)
++{
++	return IS_ENABLED(CONFIG_SYSCTL) && READ_ONCE(sysctl_nommu_drop_cache);
++}
++
++/*
++ * A private mapping is a copy in contiguous pages, and without compaction
++ * the clean page cache that reclaim leaves can keep every free block of its
++ * order split. With vm.nommu_drop_cache set (the default), vm_mmap_pgoff()
++ * calls this when do_mmap() has failed with -ENOMEM, with neither mmap_lock
++ * nor nommu_region_sem held, as drop_pagecache() needs: the first time it
++ * drops the clean page cache and has the mapping tried once more; after the
++ * retry it gives the warnings do_mmap_private() kept quiet for both tries.
++ */
++bool nommu_mmap_enomem(unsigned long len, bool retried)
++{
++	if (!nommu_drop_cache_enabled())
++		return false;
++	if (!retried) {
++		drop_pagecache();
++		pr_info("dropped the page cache for a mapping of %lu pages\n",
++			PAGE_ALIGN(len) >> PAGE_SHIFT);
++		return true;
++	}
++	/* The allocator's own warning, as a failed try gives it without 0008 */
++	warn_alloc(GFP_KERNEL | __GFP_MOVABLE, NULL,
++		   "page allocation failure: order:%u", get_order(len));
++	pr_err("Allocation of length %lu from process %d (%s) failed\n",
++	       len, current->pid, current->comm);
++	return false;
++}
++
+ /*
+  * initialise the percpu counter for VM and region record slabs, initialise VMA
+  * state.
+@@ -959,7 +1001,8 @@
+ 	/* With the movable allocations, out of the pageblocks of slab and
+ 	 * kernel stacks. noMMU has no migration or compaction, so the flag
+ 	 * only decides where the copy goes */
+-	base = alloc_pages_exact(total << PAGE_SHIFT, GFP_KERNEL | __GFP_MOVABLE);
++	base = alloc_pages_exact(total << PAGE_SHIFT, GFP_KERNEL | __GFP_MOVABLE |
++				 (nommu_drop_cache_enabled() ? __GFP_NOWARN : 0));
+ 	if (!base)
+ 		goto enomem;
+ 
+@@ -1003,9 +1046,12 @@
+ 	return ret;
+ 
+ enomem:
+-	pr_err("Allocation of length %lu from process %d (%s) failed\n",
+-	       len, current->pid, current->comm);
+-	show_mem();
++	/* Quiet when vm_mmap_pgoff() drops the page cache and tries again */
++	if (!nommu_drop_cache_enabled()) {
++		pr_err("Allocation of length %lu from process %d (%s) failed\n",
++		       len, current->pid, current->comm);
++		show_mem();
++	}
+ 	return -ENOMEM;
+ }
+ 
+--- a/mm/util.c
++++ b/mm/util.c
+@@ -576,11 +576,20 @@
+ 	if (!ret)
+ 		ret = fsnotify_mmap_perm(file, prot, off, len);
+ 	if (!ret) {
++		bool retried = false;
++
++retry:
+ 		if (mmap_write_lock_killable(mm))
+ 			return -EINTR;
+ 		ret = do_mmap(file, addr, len, prot, flag, EMPTY_VMA_FLAGS, pgoff,
+ 			      &populate, &uf);
+ 		mmap_write_unlock(mm);
++		/* noMMU: once more after dropping the page cache */
++		if (ret == (unsigned long)-ENOMEM &&
++		    nommu_mmap_enomem(len, retried)) {
++			retried = true;
++			goto retry;
++		}
+ 		userfaultfd_unmap_complete(mm, &uf);
+ 		if (populate)
+ 			mm_populate(ret, populate);
