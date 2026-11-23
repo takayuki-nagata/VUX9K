@@ -1,0 +1,34 @@
+From: VUX9K
+Subject: [PATCH] nommu: allocate a private mapping's copy as movable
+
+Each exec copies the FLAT executable into one block of contiguous pages
+(binfmt_flat, do_mmap_private()), as does each anonymous mmap (malloc's
+heap). The block was allocated with GFP_KERNEL, an unmovable allocation:
+taken from a movable pageblock, a block of pageblock order claims the
+whole pageblock for unmovable allocations (try_to_claim_block()), and when
+the mapping goes the pageblock's free pages serve slab and kernel stacks,
+which stay and keep it split. On this tree's 8 MB, where a pageblock is
+512 KB (CONFIG_PAGE_BLOCK_MAX_ORDER=7) and MicroPython's exec needs one
+whole, every pageblock ended up unmovable after a long session, the nearly
+free ones pinned by a few pages of slab. With __GFP_MOVABLE the copy is
+grouped with the page cache, which is movable too: noMMU has neither
+migration nor compaction, so nothing moves either; the flag only decides
+which pageblocks the copy comes from and leaves the unmovable ones to the
+kernel's own allocations. This tree's own patch, not sent upstream
+(docs/agents/linux.md, "Kernel patches").
+
+---
+--- a/mm/nommu.c
++++ b/mm/nommu.c
+@@ -956,7 +956,10 @@
+ 	if (sysctl_nr_trim_pages && total - point >= sysctl_nr_trim_pages)
+ 		total = point;
+ 
+-	base = alloc_pages_exact(total << PAGE_SHIFT, GFP_KERNEL);
++	/* With the movable allocations, out of the pageblocks of slab and
++	 * kernel stacks. noMMU has no migration or compaction, so the flag
++	 * only decides where the copy goes */
++	base = alloc_pages_exact(total << PAGE_SHIFT, GFP_KERNEL | __GFP_MOVABLE);
+ 	if (!base)
+ 		goto enomem;
+ 
