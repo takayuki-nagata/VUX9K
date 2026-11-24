@@ -543,30 +543,31 @@ def test_python_from_its_shells_block(linux):
     """The launcher executes MPY when its look finds no free block of MPY_ORDER, and MPY gets
     the block the launcher's own shell split (docs/agents/linux.md, "MicroPython"): exec frees
     the shell's copy of busybox (setup_new_exec puts the old mm) before binfmt_flat allocates
-    MPY's, and the copy joins its free buddy again. An exec's allocation is unmovable, and the
-    allocator takes the smallest free block on the unmovable lists before it falls back to
-    another migratetype's (mm/page_alloc.c, `__rmqueue`), so a busybox splits the order-7
-    block whenever no unmovable order-6 block is free, whatever buddyinfo shows of order 6.
+    MPY's, and the copy joins its free buddy again. An exec's allocation is movable (patches/0007:
+    noMMU's private copy with __GFP_MOVABLE), and the allocator takes the smallest free block on
+    the movable lists before it falls back to another migratetype's (mm/page_alloc.c,
+    `__rmqueue`; the fallback's claim then takes the largest such block first), so a busybox
+    splits the order-7 block whenever no movable order-6 block is free, whatever buddyinfo shows
+    of order 6 (an unmovable one left free is not taken while a larger block is).
 
-    The state: one free block of MPY_ORDER, none above, and no unmovable one of BUSYBOX_ORDER.
+    The state: one free block of MPY_ORDER, none above, and no movable one of BUSYBOX_ORDER.
     Counted in blocks of MPY_ORDER (units: an order-8 block is two), each holder's start splits
     at most one more block of MPY_ORDER and up than its exec takes: a pageblock is order 7
-    (CONFIG_PAGE_BLOCK_MAX_ORDER), so an unmovable allocation that takes a block of order 7 and
-    up, from its own lists or by the fallback's claim of another type's whole block, leaves the
-    rest on the unmovable lists, where the smallest that fits serves the start's next
-    allocations, all of them smaller than order 7. An MPY (MPY_HELD_HOLDER, its exec a block of
-    MPY_ORDER; its 64 KB heap, stack and libc's mmaps unmovable too) so takes one or two units,
-    a sleeping busybox (SLEEP_HOLDER, its exec a block of BUSYBOX_ORDER) none or one. MPYs
-    start while three units or more are free, so at least one is left; with two, sleepers, as
-    an MPY's side allocations could split the second (the emulator, 2026-11-17: one MPY took
-    both, the unmovable lists had no block of orders 4-6 for its heap); each sleeper takes an
-    unmovable block of BUSYBOX_ORDER or splits one unit, whose other half is then such a block.
-    An MPY that leaves none all the same is killed, its blocks join again, and the rest of the
-    way goes by sleepers alone, as it does past MPY_HOLDERS MPYs. Then, at one unit, sleepers
-    start one at a time until one's exec takes that block (the unmovable lists had no block of
-    BUSYBOX_ORDER left for it); that one is killed and its block joins its buddy again, so the
-    unmovable lists have no free block of BUSYBOX_ORDER (checked in /proc/pagetypeinfo) and the
-    next exec of busybox, the launcher's shell, splits the order-7 block the same way. Each
+    (CONFIG_PAGE_BLOCK_MAX_ORDER), so an allocation that takes a block of order 7 and up leaves
+    the rest on its own migratetype's lists, where the smallest that fits serves the start's
+    next allocations, all of them smaller than order 7. An MPY (MPY_HELD_HOLDER, its exec a
+    block of MPY_ORDER; its 64 KB heap, stack and libc's mmaps movable too, the same private
+    copies) so takes one or two units, a sleeping busybox (SLEEP_HOLDER, its exec a block of
+    BUSYBOX_ORDER) none or one. MPYs start while three units or more are free, so at least one
+    is left; with two, sleepers, as an MPY's side allocations could split the second (the
+    emulator, 2026-11-17: one MPY took both, no block of orders 4-6 was free for its heap); each
+    sleeper takes a movable block of BUSYBOX_ORDER or splits one unit, whose other half is then
+    such a block. An MPY that leaves none all the same is killed, its blocks join again, and the
+    rest of the way goes by sleepers alone, as it does past MPY_HOLDERS MPYs. Then, at one unit,
+    sleepers start one at a time until one's exec takes that block (the movable lists had no
+    block of BUSYBOX_ORDER left for it); that one is killed and its block joins its buddy again,
+    so the movable lists have no free block of BUSYBOX_ORDER (checked in /proc/pagetypeinfo) and
+    the next exec of busybox, the launcher's shell, splits the order-7 block the same way. Each
     kind of holder has its cap.
 
     With PYTHON_DEBUG=1 the launcher then shows a look without a free block of MPY_ORDER and
@@ -607,23 +608,23 @@ def test_python_from_its_shells_block(linux):
                 f"still {units(free)} units of order {order} after {len(h.mpys)} MPYs and {len(h.sleepers)} sleepers"
             )
         held = len(h.sleepers)
-        # Sleepers until one's exec splits it: the unmovable lists had no order-6 block for it
+        # Sleepers until one's exec splits it: the movable lists had no order-6 block for it
         while units(free):
             free = h.sleeper()
         free = h.kill(h.sleepers[-1], f"sleeper {len(h.sleepers)}")
         state = h.types("the state")
-        unmovable = state.get("Unmovable", [])
-        if len(unmovable) <= BUSYBOX_ORDER:
-            h.fail("no Unmovable line in /proc/pagetypeinfo")
-        if unmovable[BUSYBOX_ORDER] or units(free) != 1:
-            h.fail(f"not one free block of order {order} and no unmovable one of order {BUSYBOX_ORDER}")
+        movable = state.get("Movable", [])
+        if len(movable) <= BUSYBOX_ORDER:
+            h.fail("no Movable line in /proc/pagetypeinfo")
+        if movable[BUSYBOX_ORDER] or units(free) != 1:
+            h.fail(f"not one free block of order {order} and no movable one of order {BUSYBOX_ORDER}")
         mark = len(soc.uart_received())
         out = command(linux, PYTHON_NO_LOOK)
         console = soc.uart_received()[mark:].decode(errors="replace")
         saw = linux_checks.launcher_saw(out)
         LAUNCHER[h.key] = (
             f"{len(h.mpys)} MPYs and {held} + {len(h.sleepers) - held} sleepers holding blocks (sleeper"
-            f" {len(h.sleepers) + 1}'s exec split order {order}, killed), free before {free}, unmovable {unmovable},"
+            f" {len(h.sleepers) + 1}'s exec split order {order}, killed), free before {free}, movable {movable},"
             f" reclaimable {state.get('Reclaimable', [])}, the launcher saw {saw}"
         )
         if linux_checks.PYTHON_KEPT in out:
@@ -649,8 +650,9 @@ def test_python_from_its_shells_block(linux):
 def test_python_without_a_block(linux):
     """The launcher without a block for MPY anywhere (docs/agents/linux.md, "MicroPython"): it
     drops the caches and executes MPY all the same, and the exec fails past its point of no
-    return, so the console shows the kernel's page allocation failure and the shell MPY's
-    process killed by SIGSEGV (STATUS_SEGV); the shell lives on. MPYs sleeping in the background
+    return, so the console shows the kernel's page allocation failure (once: patches/0008 drops
+    the page cache and tries the mapping again first, and only the failed retry warns) and the
+    shell MPY's process killed by SIGSEGV (STATUS_SEGV); the shell lives on. MPYs sleeping in the background
     (MPY_HELD_HOLDER, at most MPY_HOLDERS) hold the free blocks of MPY_ORDER and up, each its
     own; once none is left, the shell drops the caches as the launcher would (DROP_CACHES) and
     looks again, a holder more for a block that brings back. So the launcher's own drop finds
@@ -661,12 +663,12 @@ def test_python_without_a_block(linux):
     exec, joins one only with free pages, so not into a free block of MPY_ORDER either.
 
     The launcher's shell needs a free block of BUSYBOX_ORDER, and the last MPY's side
-    allocations (its heap, order 4, the smallest unmovable block that fits, or another type's
+    allocations (its heap, order 4, the smallest movable block that fits, or another type's
     largest) can take the last one, depending on the layout the tests before left
     (test_python_from_its_shells_block explains why a start splits at most one such block). If
     none is left, that MPY is killed (its blocks join again, the order-6 one included) and
     sleepers (SLEEP_HOLDER, at most SLEEP_HOLDERS) hold the rest instead: a busybox's exec
-    takes an unmovable block of BUSYBOX_ORDER or splits a block of MPY_ORDER, whose other half
+    takes a movable block of BUSYBOX_ORDER or splits a block of MPY_ORDER, whose other half
     is then a free block of BUSYBOX_ORDER, and its other allocations are smaller than that
     half. Each step is a holder or a drop, bounded. The holders are killed whatever happens,
     for the tests after this one."""
