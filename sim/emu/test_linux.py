@@ -132,6 +132,8 @@ PYLIB_BOOTS: dict[str, int] = {}
 # What the launcher python costs and what its tests saw (test_python,
 # test_python_from_its_shells_block, test_python_without_a_block), per boot path
 LAUNCHER: dict[str, str] = {}
+# Per test: how many of its commands the kernel had to drop the page cache for (KERNEL_DROPPED)
+KERNEL_DROPS: dict[str, int] = {}
 # sysmon's reclaim (linux_workspace/userland/sysmon/src/lib.rs, BUSYBOX_ORDER, RECLAIM_EVERY):
 # the order of the initramfs' busybox's exec (the board's test waits for it too), and every how
 # many intervals it looks
@@ -179,6 +181,9 @@ DROP_CACHES = "vuxctl drop 3"
 # What MPY's exec without a block shows on the console (docs/agents/linux.md, "MicroPython"):
 # the kernel's dumps, nommu's and binfmt_flat's lines, the shell's name of the signal
 NO_BLOCK_SHOWN = ("page allocation failure", "Allocation of length", "Unable to allocate RAM", "SEGV")
+# The kernel's line when an exec's (or a mmap's) private copy found no block and it dropped the
+# page cache to try once more (patches/0008; docs/agents/linux.md, "MicroPython")
+KERNEL_DROPPED = "dropped the page cache for a mapping of"
 # The kernel's line for sysmon's write of 4 at its start, the one drop_caches line it prints
 DROP_CACHES_QUIET = "): drop_caches: 4"
 # What a sysmon that can't write drop_caches (the login user's) says, once
@@ -381,6 +386,14 @@ def test_root_shell(linux):
 
 
 EXEC_FAILED = ("page allocation failure", "Unable to allocate RAM")
+
+
+def count_kernel_drops(what: str, out: str) -> None:
+    """Counts out's KERNEL_DROPPED lines under what (test_record_measurements prints them): an
+    exec that passed only through patches/0008's drop is a pass, but one the history keeps."""
+    KERNEL_DROPS[what] = KERNEL_DROPS.get(what, 0) + out.count(KERNEL_DROPPED)
+
+
 # 1.5 MB read: more page cache than the free memory's largest blocks
 READS = 6
 
@@ -571,7 +584,9 @@ def test_python_from_its_shells_block(linux):
     kind of holder has its cap.
 
     With PYTHON_DEBUG=1 the launcher then shows a look without a free block of MPY_ORDER and
-    its drop, and MPY still prints 42, with none of NO_BLOCK_SHOWN on the console. A look that
+    its drop, and MPY still prints 42, with none of NO_BLOCK_SHOWN on the console and no
+    KERNEL_DROPPED: the kernel's own drop and retry (patches/0008) would get MPY a block
+    whether or not the shell's copy joined its buddy, which is what this test shows. A look that
     still finds the block (caches kept) means the state wasn't reached: a failure, not retried,
     as the state was checked just before. init's sysmon is left alone: its reclaim drops only
     when no free block of BUSYBOX_ORDER or above is left, and the order-7 block or the other
@@ -643,6 +658,7 @@ def test_python_from_its_shells_block(linux):
             h.types("after the launcher")
             h.fail(f"MPY did not run from the shell's block, the launcher saw {saw}: {out[-1500:]}")
         assert not any(e in console for e in NO_BLOCK_SHOWN), console[-3000:]
+        assert KERNEL_DROPPED not in console, f"MPY's block came from the kernel's drop: {console[-3000:]}"
     finally:
         h.kill_all()
 
@@ -702,7 +718,9 @@ def test_python_without_a_block(linux):
         out, cycles = run_metered(linux, PYTHON_NO_LOOK)
         console = soc.uart_received()[mark:].decode(errors="replace")
         assert linux_checks.PYTHON_DROPPED in out, out[-1500:]
-        assert "page allocation failure" in console, console[-3000:]
+        # The kernel dropped the page cache and tried once more first, and only the retry warned
+        assert console.count("page allocation failure") == 1, console[-3000:]
+        assert KERNEL_DROPPED in console.split("page allocation failure")[0], console[-3000:]
         assert STATUS_SEGV in out, out[-1500:]
         assert "42" not in [o.strip() for o in out.splitlines()], out[-1500:]
         # The shell lives on
@@ -724,6 +742,7 @@ def test_exec_after_card_reads(linux):
         command(linux, f"{linux_checks.ROOT} dd if=/dev/mmcblk0 of=/dev/null bs=4096 count=64 skip={64 * k}")
         out = command(linux, "ls /")
         assert not any(e in out for e in EXEC_FAILED), f"after read {k}: {out[:300]}"
+        count_kernel_drops(f"{linux.how}: exec after card reads", out)
 
 
 @pytest.mark.parametrize("line", list(linux_checks.LED_COMMANDS))
@@ -785,6 +804,7 @@ def test_tool_command(linux, line):
     assert wait_large(linux), f"no free block of order {BUSYBOX_ORDER} before {line!r}"
     out = command(linux, line)
     assert not any(e in out for e in EXEC_FAILED), out[:600]
+    count_kernel_drops(f"{linux.how}: text tools", out)
     assert not linux_checks.missing(out, linux_checks.TOOL_COMMANDS[line]), out
 
 
@@ -795,6 +815,7 @@ def test_pipe_command(linux, line):
     assert wait_large(linux), f"no free block of order {BUSYBOX_ORDER} before {line!r}"
     out = command(linux, line)
     assert not any(e in out for e in EXEC_FAILED), out[:600]
+    count_kernel_drops(f"{linux.how}: pipes", out)
     # The lines without uniq -c's alignment
     got = [" ".join(o.split()) for o in out.splitlines()[1:]]
     assert all(w in got for w in linux_checks.PIPE_COMMANDS[line]), out
@@ -2051,7 +2072,8 @@ def test_record_measurements(record_property, capsys):
     def record(name: str, value: str) -> None:
         record_property(printable(name), printable(value))
 
-    if not (MEASURED or MEMORY or SYSMON_CPU or IDLE_PROFILE or RECLAIM or PASTE or LINK or PYLIB_BOOTS or LAUNCHER):
+    measured = (MEASURED, MEMORY, SYSMON_CPU, IDLE_PROFILE, RECLAIM, PASTE, LINK, PYLIB_BOOTS, LAUNCHER, KERNEL_DROPS)
+    if not any(measured):
         pytest.skip("nothing measured")
     with capsys.disabled():
         print(f"\nnoMMU Linux on the emulator (18 MHz: {CLK_HZ:,} cycles a second)")
@@ -2075,6 +2097,9 @@ def test_record_measurements(record_property, capsys):
         for how, text in LAUNCHER.items():
             print(f"  {how}: the launcher python: {text}")
             record(f"{how}: python", text)
+        for what, n in KERNEL_DROPS.items():
+            print(f"  {what}: the kernel dropped the page cache for {n} mapping(s) (patches/0008)")
+            record(f"{what}: kernel drops", str(n))
         for how, text in PASTE.items():
             print(f"  {how} paste: {text}")
             record(f"{how} paste", text)
