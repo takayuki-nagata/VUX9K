@@ -1135,15 +1135,22 @@ each use** (package `vux9k-bbtools`, `linux_workspace/userland/bbtools/`), in
     leave it in pieces, and an exec of a costly order (above 3) gets one pass of direct reclaim,
     which frees pages in the LRU's order and seldom a whole block. With 0007 alone a pipe of the
     card's busyboxes (`{ } | grep | sort | uniq -c`: order 6 and three of order 5 at once) still
-    failed in one build of 16 (`make linux-sweep`, 2026-11-24). **patches/0008**: when
-    `do_mmap()` fails with -ENOMEM, `vm_mmap_pgoff()` drops the clean page cache (drop_caches'
+    failed in one build of 16 (`make linux-sweep`, 2026-11-24). **patches/0008**:
+    `vm_mmap_pgoff()`'s first try of `do_mmap()` is quiet (mm flag `MMF_NOMMU_MMAP_QUIET`, set
+    under `mmap_lock`: `__GFP_NOWARN`, no `Allocation of length` line or `show_mem`), and when
+    the private copy's own allocation failed in it (`MMF_NOMMU_COPY_ENOMEM`, set by
+    `do_mmap_private()` only: no other -ENOMEM of `do_mmap()`, a full map count or a failed
+    slab allocation, drops anything), it drops the clean page cache (drop_caches'
     `drop_pagecache()`, factored out) and tries once more, after `mmap_write_unlock()` with
     neither `mmap_lock` nor `nommu_region_sem` held (`iterate_supers()` sleeps on each
     `s_umount`, the last `iput()` can evict an inode). The kernel logs `nommu: dropped the page
-    cache for a mapping of N pages`. The first try is quiet (`__GFP_NOWARN`, no `show_mem`);
-    only a retry that fails too gives the allocator's `page allocation failure: order:N` and the
-    `Allocation of length` line, once, so a console that shows them still means an exec failed.
-    `vm.nommu_drop_cache` 0 restores upstream's behaviour. With both, the sweep's 16 builds
+    cache for a mapping of N pages`. The retry warns as upstream does, so a console with the
+    allocator's `page allocation failure` and `Allocation of length` still means an exec
+    failed, and shows them once. Callers of `do_mmap()` other than `vm_mmap_pgoff()` (shmat,
+    aio) keep upstream's behaviour, and so does `vm.nommu_drop_cache` 0. An exec that passed
+    only through the drop passes the tests, but `test_linux.py` counts the drop line per test
+    (`KERNEL_DROPS`, in `test_record_measurements`), and `test_python_from_its_shells_block`,
+    whose point is that MPY needs no drop, fails on it. With both patches the sweep's 16 builds
     passed every memory test (2026-11-24).
   - **`movablecore=` doesn't fit 8 MB**: a ZONE_MOVABLE (only movable allocations) would keep
     the kernel's allocations out by zone, but its size and start are rounded to
@@ -1228,7 +1235,7 @@ each use** (package `vux9k-bbtools`, `linux_workspace/userland/bbtools/`), in
     whenever no *movable* order-6 block is free, whatever buddyinfo shows of order 6 (before
     0007 it was the unmovable lists: the emulator, 2026-11-17, a `sleep 600` split it with four
     order-6 blocks free, on the movable lists; with 0007 a free unmovable order-6 block was
-    left alone, the U5 sweep's k2, 2026-11-24); the launcher's shell on the board very likely
+    left alone, one build of a linux-sweep, 2026-11-24); the launcher's shell on the board very likely
     does the same. The test reaches one free order-7 block, none above and no movable order-6
     block from whatever layout the tests before left, counting free memory in order-7 units (an
     order-8 block is two). A pageblock is order 7 (`CONFIG_PAGE_BLOCK_MAX_ORDER`), so an
@@ -1253,7 +1260,9 @@ each use** (package `vux9k-bbtools`, `linux_workspace/userland/bbtools/`), in
     free order-6 block, which the launcher's shell needs, that MPY is killed and sleepers hold
     the rest (a sleeper's split leaves an order-6 half free). It then wants the drop, the
     kernel's `page allocation failure` on the console, the shell's `$?` 139 (SIGSEGV) and the
-    shell answering after; the dump (two of them, below) fits `COMMAND_CYCLES` easily. Both kill their holders
+    shell answering after, with the kernel's drop line before the one `page allocation
+    failure` (patches/0008: only the retry warns); the dump (two of them, below) fits
+    `COMMAND_CYCLES` easily. Both kill their holders
     at the end and leave init's sysmon alone, so the tests after them find it init's child
     (its reclaim drops only when no free block of order 6 or above is left; the first keeps
     one free throughout, the second wants one for the launcher). The launcher's logic also
@@ -1263,14 +1272,17 @@ each use** (package `vux9k-bbtools`, `linux_workspace/userland/bbtools/`), in
     bc_clone_py's self-test passed with the heap at 35.6 KB at most.
 - **`MPY` without a block for it** (from the kernel's code, and the emulator's output with MPYs
   holding the blocks, 2026-11-16; `test_python_without_a_block`):
-  the allocation fails past exec's point of no return (binfmt_flat allocates after
+  the kernel first drops the page cache and tries once more (patches/0008, `nommu: dropped the
+  page cache for a mapping of N pages`, quiet until then), and when that fails too, the
+  allocation fails past exec's point of no return (binfmt_flat allocates after
   `begin_new_exec`), so the console shows the kernel's page allocation failure for order 7 (a
   stack trace and a dump of the memory, "Memory budget"), nommu's `Allocation of length ...
   failed` with a second dump, binfmt_flat's `Unable to allocate RAM for process text/data,
   errno 12`, and then the shell reports the process killed by SIGSEGV, not an error of exec.
   The shell lives on; reboot to get the blocks back. Quieting the dump would take a console
   log level that also hides the boot's lines the tests read. The launcher's drop of the
-  caches before the exec makes it rarer, not impossible.
+  caches before the exec (dentries and inodes too) and the kernel's (the page cache) make it
+  rarer, not impossible: neither frees what the holders, the kernel and the initramfs hold.
 - **The heap grows by at most an order-5 block.** It starts at 64 KB (`MICROPY_UNIX_HEAP_SIZE`,
   patch 0002; a malloc on noMMU is one block of a power of two pages, so the port's 1 MB would
   take the largest one there is) and is split (`MICROPY_GC_SPLIT_HEAP_AUTO`): when a collection
