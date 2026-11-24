@@ -507,6 +507,7 @@ class Holders:
         self.mpys: list[int] = []
         self.sleepers: list[int] = []
         self.history: list[str] = []
+        self.mark = len(linux.soc.uart_received())
 
     def look(self, label: str) -> list[int]:
         free = linux_checks.parse_buddyinfo(command(self.linux, linux_checks.MEM_PROBES[1]))
@@ -520,7 +521,9 @@ class Holders:
 
     def fail(self, why: str) -> NoReturn:
         LAUNCHER[self.key] = why
-        pytest.fail(f"{why}; buddyinfo after each step: " + "; ".join(self.history))
+        console = self.linux.soc.uart_received()[self.mark :].decode(errors="replace")
+        drops = [line.strip() for line in console.splitlines() if "drop_caches" in line or KERNEL_DROPPED in line]
+        pytest.fail(f"{why}; buddyinfo after each step: " + "; ".join(self.history) + f"; the console's drops: {drops}")
 
     def mpy(self) -> list[int]:
         if len(self.mpys) == MPY_HOLDERS:
@@ -588,10 +591,15 @@ def test_python_from_its_shells_block(linux):
     KERNEL_DROPPED: the kernel's own drop and retry (patches/0008) would get MPY a block
     whether or not the shell's copy joined its buddy, which is what this test shows. A look that
     still finds the block (caches kept) means the state wasn't reached: a failure, not retried,
-    as the state was checked just before. init's sysmon is left alone: its reclaim drops only
-    when no free block of BUSYBOX_ORDER or above is left, and the order-7 block or the other
-    half of its split is free throughout. The holders are killed whatever happens, for the
-    tests after this one."""
+    as the state was checked just before. init's sysmon is left alone. Its reclaim drops when
+    no free block of BUSYBOX_ORDER or above is left, which can happen on the way: the sleeper
+    that split the last unit leaves the other half, which something of its start took too (the
+    emulator, 2026-11-24, not seen which: likely its kernel stack or slab, which with no free
+    unmovable block claim the largest movable one). The drop that followed freed ~220 pages,
+    a movable block of BUSYBOX_ORDER among them. After such a
+    drop, one more sleeper holds that block (the smallest movable fit) and the sleepers go on
+    as before; their cap bounds the rounds. A failure lists the console's drops since the
+    start. The holders are killed whatever happens, for the tests after this one."""
     soc = linux.soc
     order = linux_checks.MPY_ORDER
     h = Holders(linux, f"{linux.how}, shell's block")
@@ -623,16 +631,23 @@ def test_python_from_its_shells_block(linux):
                 f"still {units(free)} units of order {order} after {len(h.mpys)} MPYs and {len(h.sleepers)} sleepers"
             )
         held = len(h.sleepers)
-        # Sleepers until one's exec splits it: the movable lists had no order-6 block for it
-        while units(free):
+        for _ in range(SLEEP_HOLDERS):
+            # Sleepers until one's exec splits it: the movable lists had no order-6 block for it
+            while units(free):
+                free = h.sleeper()
+            free = h.kill(h.sleepers[-1], f"sleeper {len(h.sleepers)}")
+            state = h.types("the state")
+            movable = state.get("Movable", [])
+            if len(movable) <= BUSYBOX_ORDER:
+                h.fail("no Movable line in /proc/pagetypeinfo")
+            if units(free) != 1:
+                h.fail(f"not one free block of order {order} after sleeper {len(h.sleepers) + 1} was killed")
+            if not movable[BUSYBOX_ORDER]:
+                break
+            # A drop on the way (sysmon's) freed a movable block of BUSYBOX_ORDER: a sleeper holds it
             free = h.sleeper()
-        free = h.kill(h.sleepers[-1], f"sleeper {len(h.sleepers)}")
-        state = h.types("the state")
-        movable = state.get("Movable", [])
-        if len(movable) <= BUSYBOX_ORDER:
-            h.fail("no Movable line in /proc/pagetypeinfo")
-        if movable[BUSYBOX_ORDER] or units(free) != 1:
-            h.fail(f"not one free block of order {order} and no movable one of order {BUSYBOX_ORDER}")
+        else:
+            h.fail(f"a movable block of order {BUSYBOX_ORDER} still free after {len(h.sleepers)} sleepers")
         mark = len(soc.uart_received())
         out = command(linux, PYTHON_NO_LOOK)
         console = soc.uart_received()[mark:].decode(errors="replace")
