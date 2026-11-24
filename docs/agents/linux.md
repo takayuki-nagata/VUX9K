@@ -1251,15 +1251,15 @@ each use** (package `vux9k-bbtools`, `linux_workspace/userland/bbtools/`), in
     sleepers start one at a time, buddyinfo read after each, until one's exec takes the last
     unit (at most 12 sleepers in all); that one is killed and its block joins its buddy again;
     `/proc/pagetypeinfo` (`linux_checks.PAGETYPEINFO_PROBE`, `parse_pagetypeinfo`: free blocks
-    per order and migratetype) must then show one order-7 block free and, unless a drop on the
-    way freed one, no movable order-6 block. Such a drop is sysmon's: the killed sleeper's
-    other half had been taken by something of its start too, which left no free block of order
-    6 or more (the emulator, 2026-11-24, ~220 pages freed during one sleeper's start). One more
-    sleeper then holds the movable order-6 block and the rounds go on, bounded by the sleepers'
-    cap. Then `PYTHON_DEBUG=1 python -c "print(6 * 7)"` must show a look without an order-7
+    per order and migratetype) must then show one order-7 block free and no movable order-6 block.
+    A page-cache drop on the way can free one (the emulator, 2026-11-24: the free pages rose by
+    ~220 during a sleeper's start, presumably sysmon's reclaim, which prints nothing; not seen
+    what left it without a free block of order 6 or more). Then one more sleeper holds that block
+    and the rounds go on, bounded by the sleepers' cap. Then `PYTHON_DEBUG=1 python -c "print(6 * 7)"` must show a look without an order-7
     block, the drop, and 42, with no allocation failure on the console; a look that still finds
     the block (`caches kept`) fails as the state not reached, not retried; a failure gives
-    buddyinfo after each step and the console's drop lines since the test started. `test_python_without_a_block` holds every order-7 block with
+    buddyinfo after each step, the holder starts at which the free pages rose (a drop),
+    and the kernel's own drop lines (patches/0008). `test_python_without_a_block` holds every order-7 block with
     MPYs and drops the caches until none comes back; when the last MPY's heap took the last
     free order-6 block, which the launcher's shell needs, that MPY is killed and sleepers hold
     the rest (a sleeper's split leaves an order-6 half free). It then wants the drop, the

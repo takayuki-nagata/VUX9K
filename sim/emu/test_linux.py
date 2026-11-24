@@ -499,7 +499,9 @@ def units(free: list[int], order: int = linux_checks.MPY_ORDER) -> int:
 
 class Holders:
     """The background processes a test starts to hold free blocks (MPYs and sleepers), with
-    buddyinfo after each step for the failure's message (history)."""
+    buddyinfo after each step for the failure's message (history). A holder's start that leaves
+    more pages free than before is a drop of the page cache on the way (rises): init's sysmon
+    drops without a word (no -v, and its start's write of 4 quiets the kernel's drop_caches line)."""
 
     def __init__(self, linux: Booted, key: str):
         self.linux = linux
@@ -507,11 +509,22 @@ class Holders:
         self.mpys: list[int] = []
         self.sleepers: list[int] = []
         self.history: list[str] = []
+        self.rises: list[str] = []
+        self.started = 0
+        self.pages = 0
         self.mark = len(linux.soc.uart_received())
 
     def look(self, label: str) -> list[int]:
         free = linux_checks.parse_buddyinfo(command(self.linux, linux_checks.MEM_PROBES[1]))
         self.history.append(f"{label}: {free}")
+        self.pages = sum(n << k for k, n in enumerate(free))
+        return free
+
+    def look_after_start(self, label: str) -> list[int]:
+        before = self.pages
+        free = self.look(label)
+        if self.pages > before:
+            self.rises.append(f"{label}: {self.pages - before} pages")
         return free
 
     def types(self, label: str) -> dict[str, list[int]]:
@@ -522,20 +535,24 @@ class Holders:
     def fail(self, why: str) -> NoReturn:
         LAUNCHER[self.key] = why
         console = self.linux.soc.uart_received()[self.mark :].decode(errors="replace")
-        drops = [line.strip() for line in console.splitlines() if "drop_caches" in line or KERNEL_DROPPED in line]
-        pytest.fail(f"{why}; buddyinfo after each step: " + "; ".join(self.history) + f"; the console's drops: {drops}")
+        kernel = [line.strip() for line in console.splitlines() if KERNEL_DROPPED in line]
+        pytest.fail(
+            f"{why}; buddyinfo after each step: " + "; ".join(self.history) + f"; free pages rose at a holder's"
+            f" start (a drop): {self.rises}; the kernel's drops (patches/0008): {kernel}"
+        )
 
     def mpy(self) -> list[int]:
         if len(self.mpys) == MPY_HOLDERS:
             self.fail(f"{MPY_HOLDERS} MPYs and another one wanted")
         hold_mpy_block(self.linux, self.mpys)
-        return self.look(f"MPY {len(self.mpys)}")
+        return self.look_after_start(f"MPY {len(self.mpys)}")
 
     def sleeper(self) -> list[int]:
         if len(self.sleepers) == SLEEP_HOLDERS:
             self.fail(f"{SLEEP_HOLDERS} sleepers and another one wanted")
         self.sleepers.append(background(self.linux, SLEEP_HOLDER))
-        return self.look(f"sleeper {len(self.sleepers)}")
+        self.started += 1
+        return self.look_after_start(f"sleeper {self.started}")
 
     def kill(self, pid: int, label: str) -> list[int]:
         """Kills one holder and waits for its block to join a free block of MPY_ORDER again;
@@ -578,13 +595,14 @@ def test_python_from_its_shells_block(linux):
     is left; with two, sleepers, as an MPY's side allocations could split the second (the
     emulator, 2026-11-17: one MPY took both, no block of orders 4-6 was free for its heap); each
     sleeper takes a movable block of BUSYBOX_ORDER or splits one unit, whose other half is then
-    such a block. An MPY that leaves none all the same is killed, its blocks join again, and the
-    rest of the way goes by sleepers alone, as it does past MPY_HOLDERS MPYs. Then, at one unit,
-    sleepers start one at a time until one's exec takes that block (the movable lists had no
-    block of BUSYBOX_ORDER left for it); that one is killed and its block joins its buddy again,
-    so the movable lists have no free block of BUSYBOX_ORDER (checked in /proc/pagetypeinfo) and
-    the next exec of busybox, the launcher's shell, splits the order-7 block the same way. Each
-    kind of holder has its cap.
+    such a block unless something else of its start takes it too (below). An MPY that leaves
+    none all the same is killed, its blocks join again, and the rest of the way goes by sleepers
+    alone, as it does past MPY_HOLDERS MPYs. Then, at one unit, sleepers start one at a time
+    until one's exec takes that block (the movable lists had no block of BUSYBOX_ORDER left for
+    it); that one is killed and its block joins its buddy again, so the movable lists have no
+    free block of BUSYBOX_ORDER (checked in /proc/pagetypeinfo) and the next exec of busybox,
+    the launcher's shell, splits the order-7 block the same way. Each kind of holder has its
+    cap.
 
     With PYTHON_DEBUG=1 the launcher then shows a look without a free block of MPY_ORDER and
     its drop, and MPY still prints 42, with none of NO_BLOCK_SHOWN on the console and no
@@ -592,14 +610,16 @@ def test_python_from_its_shells_block(linux):
     whether or not the shell's copy joined its buddy, which is what this test shows. A look that
     still finds the block (caches kept) means the state wasn't reached: a failure, not retried,
     as the state was checked just before. init's sysmon is left alone. Its reclaim drops when
-    no free block of BUSYBOX_ORDER or above is left, which can happen on the way: the sleeper
-    that split the last unit leaves the other half, which something of its start took too (the
-    emulator, 2026-11-24, not seen which: likely its kernel stack or slab, which with no free
-    unmovable block claim the largest movable one). The drop that followed freed ~220 pages,
-    a movable block of BUSYBOX_ORDER among them. After such a
-    drop, one more sleeper holds that block (the smallest movable fit) and the sleepers go on
-    as before; their cap bounds the rounds. A failure lists the console's drops since the
-    start. The holders are killed whatever happens, for the tests after this one."""
+    no free block of BUSYBOX_ORDER or above is left. The emulator, 2026-11-24: the free pages
+    rose by ~220 during a sleeper's start, and after the last sleeper was killed a movable block
+    of BUSYBOX_ORDER was free. That was a drop, presumably sysmon's (unconfirmed: it prints
+    nothing; the test dropped nothing, and the kernel's KERNEL_DROPPED was not seen). What would
+    have left no such block for it to trigger on is not seen either (perhaps the start's kernel
+    stack or slab: with no free unmovable block, a fallback claims the largest movable one). So
+    while a movable block of BUSYBOX_ORDER is free after the kill, one more sleeper holds it (the
+    smallest movable fit) and the rounds go on; the sleepers' cap bounds them. A failure lists
+    the starts at which the free pages rose, and the kernel's own drops. The holders are killed
+    whatever happens, for the tests after this one."""
     soc = linux.soc
     order = linux_checks.MPY_ORDER
     h = Holders(linux, f"{linux.how}, shell's block")
@@ -631,20 +651,22 @@ def test_python_from_its_shells_block(linux):
                 f"still {units(free)} units of order {order} after {len(h.mpys)} MPYs and {len(h.sleepers)} sleepers"
             )
         held = len(h.sleepers)
+        extra = 0
         for _ in range(SLEEP_HOLDERS):
             # Sleepers until one's exec splits it: the movable lists had no order-6 block for it
             while units(free):
                 free = h.sleeper()
-            free = h.kill(h.sleepers[-1], f"sleeper {len(h.sleepers)}")
+            free = h.kill(h.sleepers[-1], f"sleeper {h.started}")
             state = h.types("the state")
             movable = state.get("Movable", [])
             if len(movable) <= BUSYBOX_ORDER:
                 h.fail("no Movable line in /proc/pagetypeinfo")
             if units(free) != 1:
-                h.fail(f"not one free block of order {order} after sleeper {len(h.sleepers) + 1} was killed")
+                h.fail(f"not one free block of order {order} after sleeper {h.started} was killed")
             if not movable[BUSYBOX_ORDER]:
                 break
-            # A drop on the way (sysmon's) freed a movable block of BUSYBOX_ORDER: a sleeper holds it
+            # A movable block of BUSYBOX_ORDER is free (after a drop on the way): a sleeper holds it
+            extra += 1
             free = h.sleeper()
         else:
             h.fail(f"a movable block of order {BUSYBOX_ORDER} still free after {len(h.sleepers)} sleepers")
@@ -653,8 +675,9 @@ def test_python_from_its_shells_block(linux):
         console = soc.uart_received()[mark:].decode(errors="replace")
         saw = linux_checks.launcher_saw(out)
         LAUNCHER[h.key] = (
-            f"{len(h.mpys)} MPYs and {held} + {len(h.sleepers) - held} sleepers holding blocks (sleeper"
-            f" {len(h.sleepers) + 1}'s exec split order {order}, killed), free before {free}, movable {movable},"
+            f"{len(h.mpys)} MPYs and {held} + {len(h.sleepers) - held} sleepers holding blocks ({extra} of them"
+            f" for a movable order-{BUSYBOX_ORDER} block left free, rises {h.rises}; sleeper {h.started}'s exec"
+            f" split order {order}, killed), free before {free}, movable {movable},"
             f" reclaimable {state.get('Reclaimable', [])}, the launcher saw {saw}"
         )
         if linux_checks.PYTHON_KEPT in out:
