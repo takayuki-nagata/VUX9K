@@ -172,6 +172,12 @@ small, and prefer an upstream driver and binding where one fits (the UART is ups
 - `patch` is a host tool buildroot already requires, so any machine that builds the userland has it.
 - 0002 and 0004 both change `drivers/mmc/host/mmc_spi.c` (0002 the request size near the top,
   0004 the read path): 0004 is made against the file with 0002 applied.
+- **0007 and 0008 are mm patches**, for the large contiguous blocks every exec needs ("An
+  exec's block is a movable allocation", in "MicroPython" below): 0007 allocates a private
+  mapping's copy (an exec's, a malloc's mmap) movable, 0008 drops the page cache and tries a
+  mapping that failed once more (`vm.nommu_drop_cache`, default 1). Both change `mm/nommu.c`:
+  0008 is made against the file with 0007 applied. What was tried and not taken:
+  `movablecore=` (in the same place).
 
 ## Reproducible builds
 
@@ -778,7 +784,7 @@ paths (`test_linux.py`'s `test_record_measurements`), the board's `hw_linux.py` 
   - **Not order 7, MPY's exec, by default** ("MicroPython"). It was for a while (`-o`, and the
     floor read right after the drop, came with it): what splits the last order-7 block is
     mostly not the page cache, but slab and kernel stacks in the pageblocks exec's blocks
-    leave, so drops for it cost the card's programs their cache at every look the floor let
+    leave (before patches/0007: "MicroPython"), so drops for it cost the card's programs their cache at every look the floor let
     through, MPY's own ~460 KB among it, and brought none back. MicroPython's launcher `python`
     drops the caches itself, once, when its look finds no order-7 block. `-o 7` keeps order 7
     all the same: a drop that brings back order 6 but not order 7 (the pieces another process's: a
@@ -814,7 +820,8 @@ paths (`test_linux.py`'s `test_record_measurements`), the board's `hw_linux.py` 
   and one or none of order 6 (2 MB read in the spike: `5:3 6:0`), until sysmon's drop above
   (the spike's two pipes of `PIPE_COMMANDS` both failed then, with `Unable to allocate RAM`,
   and passed after the drop). A pipe whose processes are each order 5 fits where one more
-  order-6 exec would not.
+  order-6 exec would not. Since patches/0008 the kernel drops the cache itself when an exec's
+  block isn't there ("MicroPython": one pipe in 16 builds still failed before it, 2026-11-24).
 - **What every program carries from libc** (each is linked statically and copied whole): the
   toolchain is uClibc built without a thread library (`BR2_PTHREADS_NONE`: with linuxthreads
   its start-up pulled `__pthread_handles`, 16 KB of data, `pthread_keys`, 8 KB, and through
@@ -1111,20 +1118,41 @@ each use** (package `vux9k-bbtools`, `linux_workspace/userland/bbtools/`), in
   8:1` from `load_linux`, MemFree 3,044 and 3,068 kB (4ac3b64; 3,060 kB before); with the kernel
   without stack protector ("The timer tick") `6:2 7:2 8:1` on both, MemFree 3,128 and 3,104 kB
   (2026-11-21).
-- **Once broken, an order-7 block mostly stays broken, and no reclaim brings it back.** Walks
-  of `mem_map` on the emulator (2026-11-16) found an order-7 block free right after the boot;
-  after a long session every pageblock not reserved (512 KB: `pageblock_order` is 7 here, so a
+- **An exec's block is a movable allocation (patches/0007), so slab and kernel stacks don't
+  split the pageblocks exec's blocks leave.** Upstream allocates noMMU's private copy
+  (`do_mmap_private`, an exec's and a malloc's mmap) with `GFP_KERNEL`, unmovable. Walks of
+  `mem_map` on the emulator (2026-11-16) found an order-7 block free right after the boot; after
+  a long session every pageblock not reserved (512 KB: `pageblock_order` is 7 here, so a
   pageblock is exactly MPY's block) had become Unmovable, the nearly free ones pinned by 1 to 9
-  pages of slab and kernel stacks. An exec's block is an unmovable allocation that takes a
-  whole pageblock, and the allocator's fallback claims the pageblock for unmovable allocations;
-  the slab and the kernel stacks allocated next land in it and stay. A drop of the page cache
-  (`drop_caches` 1, sysmon's) brought no order-7 block back; 2 or 3 (dentries and inodes
-  too) freed ~80 kB of slab and brought one back in one of the two boot paths. **No kernel
-  patch for it**: noMMU has no compaction (it moves pages a process maps, which needs an MMU),
-  so the fix would be mm's placement of unmovable allocations (slab and kernel stacks kept out
-  of the pageblocks exec's blocks leave), a patch to the page allocator carried against every
-  kernel. Not done: MicroPython gets its block when there is one; when there is none its exec
-  fails (below), and a reboot gives the blocks back.
+  pages of slab and kernel stacks: an unmovable allocation of pageblock order claims the
+  pageblock (`try_to_claim_block`), and the slab and kernel stacks allocated next landed in it
+  and stayed. A drop of the page cache brought no order-7 block back. 0007 adds
+  `__GFP_MOVABLE`: noMMU has neither migration nor compaction (they move pages a process maps,
+  which needs an MMU), so nothing moves either way, and the flag only decides which pageblocks
+  the copy comes from: the page cache's (movable too), not the kernel's. Upstream's grouping by
+  mobility then keeps slab and kernel stacks in their own pageblocks.
+  - **What still splits the blocks is the page cache**, in the same pageblocks: the card's reads
+    leave it in pieces, and an exec of a costly order (above 3) gets one pass of direct reclaim,
+    which frees pages in the LRU's order and seldom a whole block. With 0007 alone a pipe of the
+    card's busyboxes (`{ } | grep | sort | uniq -c`: order 6 and three of order 5 at once) still
+    failed in one build of 16 (`make linux-sweep`, 2026-11-24). **patches/0008**: when
+    `do_mmap()` fails with -ENOMEM, `vm_mmap_pgoff()` drops the clean page cache (drop_caches'
+    `drop_pagecache()`, factored out) and tries once more, after `mmap_write_unlock()` with
+    neither `mmap_lock` nor `nommu_region_sem` held (`iterate_supers()` sleeps on each
+    `s_umount`, the last `iput()` can evict an inode). The kernel logs `nommu: dropped the page
+    cache for a mapping of N pages`. The first try is quiet (`__GFP_NOWARN`, no `show_mem`);
+    only a retry that fails too gives the allocator's `page allocation failure: order:N` and the
+    `Allocation of length` line, once, so a console that shows them still means an exec failed.
+    `vm.nommu_drop_cache` 0 restores upstream's behaviour. With both, the sweep's 16 builds
+    passed every memory test (2026-11-24).
+  - **`movablecore=` doesn't fit 8 MB**: a ZONE_MOVABLE (only movable allocations) would keep
+    the kernel's allocations out by zone, but its size and start are rounded to
+    `MAX_ORDER_NR_PAGES` (order 10, 4 MB; `mm/mm_init.c`, `find_zone_movable_pfns_for_nodes`),
+    and riscv has no `ARCH_FORCE_MAX_ORDER` to lower it. `movablecore=4M` left the lower zone,
+    which holds the Image (3,652 kB reserved), 564 kB managed, and the boot ended in an OOM
+    panic (2026-11-24).
+  - A reboot still gives everything back; when no block is left after the drop, the exec fails
+    (below).
 - **`python`, MicroPython's launcher, is how to run it** (`linux_workspace/userland/scripts/python`,
   package `vux9k-scripts`, `VUX9K/LINUX/BIN/python`; "Text tools and vi"): `python` (the REPL),
   `python FILE ARGS`, `python -c CODE`, the arguments passed to MPY as they are (`"$@"`, spaces
@@ -1192,30 +1220,31 @@ each use** (package `vux9k-bbtools`, `linux_workspace/userland/bbtools/`), in
     probes are typed (~1.6 s of stops for each ~70-byte probe), 10 s of the host's clock held
     less than half of that of the guest's (an estimate from the stops), about a look and a drop.
     `test_python_from_its_shells_block` makes the launcher's own shell split the order-7
-    block. An exec's allocation is unmovable (GFP_KERNEL), and `__rmqueue` (mm/page_alloc.c)
+    block. An exec's allocation is movable (patches/0007), and `__rmqueue` (mm/page_alloc.c)
     tries `__rmqueue_smallest` on the allocation's own migratetype first, the smallest free
-    block of order 6 and up on the unmovable lists, before `__rmqueue_claim`/`__rmqueue_steal`
-    fall back to another type's (`fallbacks[MIGRATE_UNMOVABLE]`: reclaimable, then movable;
+    block of order 6 and up on the movable lists, before `__rmqueue_claim`/`__rmqueue_steal`
+    fall back to another type's (`fallbacks[MIGRATE_MOVABLE]`: reclaimable, then unmovable;
     the claim takes the largest such block first). So a busybox splits a free order-7 block
-    whenever no *unmovable* order-6 block is free, whatever buddyinfo shows of order 6 (the
-    emulator, 2026-11-17: a `sleep 600` split it with four order-6 blocks free, on the movable
-    lists); the launcher's shell on the board very likely does the same. The test reaches one
-    free order-7 block, none above and no unmovable order-6 block from whatever layout the
-    tests before left, counting free memory in order-7 units (an order-8 block is two). A
-    pageblock is order 7 (`CONFIG_PAGE_BLOCK_MAX_ORDER`), so an unmovable allocation that takes
-    a block of order 7 or more, from its own lists or by the claim of another type's whole
-    block, leaves the rest on the unmovable lists, where the smallest that fits serves the
-    holder's further (smaller) allocations: a holder's start splits at most one unit beyond
-    what its exec takes. An MPY takes one or two units (its exec, and its 64 KB heap, stack and
-    libc's mmaps when the unmovable lists have no block of orders 4-6: on the emulator,
-    2026-11-17, one MPY with two units free took both), a `sleep 600` none or one (an unmovable
-    order-6 block, or a split unit whose other half becomes one). So MPYs (at most 4) start only while three units
+    whenever no *movable* order-6 block is free, whatever buddyinfo shows of order 6 (before
+    0007 it was the unmovable lists: the emulator, 2026-11-17, a `sleep 600` split it with four
+    order-6 blocks free, on the movable lists; with 0007 a free unmovable order-6 block was
+    left alone, the U5 sweep's k2, 2026-11-24); the launcher's shell on the board very likely
+    does the same. The test reaches one free order-7 block, none above and no movable order-6
+    block from whatever layout the tests before left, counting free memory in order-7 units (an
+    order-8 block is two). A pageblock is order 7 (`CONFIG_PAGE_BLOCK_MAX_ORDER`), so an
+    allocation that takes a block of order 7 or more leaves the rest on its own migratetype's
+    lists, where the smallest that fits serves the holder's further (smaller) allocations: a
+    holder's start splits at most one unit beyond what its exec takes. An MPY takes one or two
+    units (its exec, and its 64 KB heap, stack and libc's mmaps, movable copies too, when no
+    block of orders 4-6 is free: on the emulator, 2026-11-17, one MPY with two units free took
+    both), a `sleep 600` none or one (a movable order-6 block, or a split unit whose other half
+    becomes one). So MPYs (at most 4) start only while three units
     or more are free, sleepers take two down to one; an MPY that leaves none all the same is
     killed, its blocks join again (bounded waits), and sleepers go the rest of the way. Then
     sleepers start one at a time, buddyinfo read after each, until one's exec takes the last
     unit (at most 12 sleepers in all); that one is killed and its block joins its buddy again;
     `/proc/pagetypeinfo` (`linux_checks.PAGETYPEINFO_PROBE`, `parse_pagetypeinfo`: free blocks
-    per order and migratetype) must then show no unmovable order-6 block and one order-7 block
+    per order and migratetype) must then show no movable order-6 block and one order-7 block
     free. Then `PYTHON_DEBUG=1 python -c "print(6 * 7)"` must show a look without an order-7
     block, the drop, and 42, with no allocation failure on the console; a look that still finds
     the block (`caches kept`) fails as the state not reached, not retried; a failure gives
