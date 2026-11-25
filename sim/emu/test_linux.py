@@ -154,6 +154,11 @@ RECLAIM_DROPPED = "sysmon: dropped the page cache"
 # far more on the LRU (inactive and active file pages ~1.7 MB in a dump of 2026-11-22: the
 # block device's Buffers and the files' Cached), sysmon's own margin is 64 kB (-r)
 RECLAIM_DROPPABLE_MIN = 128
+# The rounds of reads and sleepers (test_page_cache_reclaim), at most: a round whose sleepers'
+# execs the kernel's own reclaim fed from the reads' cache, down to less than
+# RECLAIM_DROPPABLE_MIN, lets them go and reads again (the emulator, 2026-11-25: 7 sleepers,
+# the cache at its floor, in one build of 16)
+RECLAIM_ROUNDS = 3
 # The MPYs that hold free blocks of MPY_ORDER (test_python_from_its_shells_block: all but one;
 # test_python_without_a_block: all), at most; MPY_HELD is what a holder prints once it runs,
 # which its command line doesn't hold
@@ -943,10 +948,13 @@ def test_page_cache_reclaim(linux):
     every drop). A block may still come back meanwhile: the kernel reclaims page cache itself
     when the free pages fall below its watermarks (kswapd, and an allocation's direct reclaim;
     linux.md, "Memory budget"), so the blocks it frees are taken by more sleepers again before
-    the next sysmon. That one, with the reclaim, says it dropped the page cache, leaves at most
-    a quarter of the droppable cache it found (the kernel's reclaim frees a part of it at its
-    watermarks, not most: what is left says the drop happened, as a block back alone can't),
-    and a block is free again while the sleepers still hold theirs. The kernel printed one drop_caches line in
+    the next sysmon. That reclaim can also feed the sleepers' execs most of the reads' cache
+    (the emulator, 2026-11-25, one build of 16: 7 sleepers, the cache at its floor): a round
+    that leaves less than RECLAIM_DROPPABLE_MIN kills its sleepers and reads again, at most
+    RECLAIM_ROUNDS rounds. Then the sysmon with the reclaim says it dropped the page cache,
+    leaves at most a quarter of the droppable cache it found (what is left says the drop
+    happened, as a block back alone can't), and a block is free again while the sleepers still
+    hold theirs. The kernel printed one drop_caches line in
     all, init's sysmon's 4 at its start."""
     soc = linux.soc
     mark = len(soc.uart_received())
@@ -956,12 +964,6 @@ def test_page_cache_reclaim(linux):
     # From here on a failure still leaves the sleepers killed and a sysmon running, for the
     # tests after this one
     try:
-        reads = 0
-        for line in RECLAIM_READS:
-            if not free_large(linux):
-                break
-            assert "256+0 records in" in command(linux, line)
-            reads += 1
 
         def take_large() -> None:
             while free_large(linux) and len(holders) < RECLAIM_HOLDERS:
@@ -979,24 +981,42 @@ def test_page_cache_reclaim(linux):
             c, b, u, d, w = (m.get(k, 0) for k in parts)
             return c + b - u - d - w, " ".join(f"{k} {v}" for k, v in zip(parts, (c, b, u, d, w), strict=True))
 
-        seen = f"free blocks of order >= {BUSYBOX_ORDER}: {reads} reads"
-        take_large()
-        seen = RECLAIM[linux.how] = f"{seen}, {len(holders)} sleepers"
-        # No reclaim: no drop
-        mark = len(soc.uart_received())
-        command(linux, f"{linux_checks.SYSMON_START} -r 0 -v -n {2 * RECLAIM_EVERY}")
-        out = wait_console(linux, "sysmon: stopped", mark)
-        assert RECLAIM_DROPPED not in out, out[-300:]
-        # What the kernel's own reclaim brought back meanwhile, taken again
-        before = len(holders)
-        seen = RECLAIM[linux.how] = f"{seen}; free blocks after sysmon -r 0 {free_large(linux)}"
-        take_large()
-        seen = RECLAIM[linux.how] = f"{seen}, {len(holders) - before} more sleepers"
-        # The reclaim: a drop at its first look that frees the page cache, and a block back.
-        # The kernel's own reclaim frees a part of the cache at its watermarks, never most of
-        # it: what is left says the drop happened, as a block back alone can't
-        cache, parts = droppable()
-        assert cache >= RECLAIM_DROPPABLE_MIN, f"{seen}: {cache} kB of droppable page cache ({parts})"
+        rounds: list[str] = []
+        for _ in range(RECLAIM_ROUNDS):
+            reads = 0
+            for line in RECLAIM_READS:
+                if not free_large(linux):
+                    break
+                assert "256+0 records in" in command(linux, line)
+                reads += 1
+            seen = f"{'; '.join(rounds + [''])}free blocks of order >= {BUSYBOX_ORDER}: {reads} reads"
+            take_large()
+            seen = RECLAIM[linux.how] = f"{seen}, {len(holders)} sleepers"
+            # No reclaim: no drop
+            mark = len(soc.uart_received())
+            command(linux, f"{linux_checks.SYSMON_START} -r 0 -v -n {2 * RECLAIM_EVERY}")
+            out = wait_console(linux, "sysmon: stopped", mark)
+            assert RECLAIM_DROPPED not in out, out[-300:]
+            # What the kernel's own reclaim brought back meanwhile, taken again
+            before = len(holders)
+            seen = RECLAIM[linux.how] = f"{seen}; free blocks after sysmon -r 0 {free_large(linux)}"
+            take_large()
+            seen = RECLAIM[linux.how] = f"{seen}, {len(holders) - before} more sleepers"
+            # The reclaim needs page cache to drop: what is left after it says the drop happened,
+            # as a block back alone can't
+            cache, parts = droppable()
+            if cache >= RECLAIM_DROPPABLE_MIN:
+                break
+            # The kernel's own reclaim gave the sleepers' execs the reads' cache: let them go
+            rounds.append(f"{seen}: {cache} kB of droppable page cache ({parts}), the sleepers killed")
+            if holders:
+                command(linux, "kill " + " ".join(str(p) for p in holders))
+            holders.clear()
+            assert wait_large(linux), f"{seen}: no free block of order {BUSYBOX_ORDER} after the sleepers' kill"
+        else:
+            raise AssertionError(
+                f"{'; '.join(rounds)}: less than {RECLAIM_DROPPABLE_MIN} kB in each of {RECLAIM_ROUNDS}"
+            )
         mark = len(soc.uart_received())
         command(linux, f"{linux_checks.SYSMON_START} -v -n {2 * RECLAIM_EVERY}")
         dropped = wait_console(linux, RECLAIM_DROPPED, mark)
