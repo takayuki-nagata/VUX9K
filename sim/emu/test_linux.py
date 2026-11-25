@@ -155,9 +155,9 @@ RECLAIM_DROPPED = "sysmon: dropped the page cache"
 # block device's Buffers and the files' Cached), sysmon's own margin is 64 kB (-r)
 RECLAIM_DROPPABLE_MIN = 128
 # The rounds of reads and sleepers (test_page_cache_reclaim), at most: a round whose sleepers'
-# execs the kernel's own reclaim fed from the reads' cache, down to less than
-# RECLAIM_DROPPABLE_MIN, lets them go and reads again (the emulator, 2026-11-25: 7 sleepers,
-# the cache at its floor, in one build of 16)
+# execs got the reads' cache, down to less than RECLAIM_DROPPABLE_MIN, lets them go and reads
+# again (the emulator, 2026-11-25, one build of 16: 7 sleepers, 40 kB of droppable cache left;
+# the kernel's reclaim or patches/0008's drop, not told apart then: each round counts the latter)
 RECLAIM_ROUNDS = 3
 # The MPYs that hold free blocks of MPY_ORDER (test_python_from_its_shells_block: all but one;
 # test_python_without_a_block: all), at most; MPY_HELD is what a holder prints once it runs,
@@ -505,8 +505,10 @@ def units(free: list[int], order: int = linux_checks.MPY_ORDER) -> int:
 class Holders:
     """The background processes a test starts to hold free blocks (MPYs and sleepers), with
     buddyinfo after each step for the failure's message (history). A holder's start that leaves
-    more pages free than before is a drop of the page cache on the way (rises): init's sysmon
-    drops without a word (no -v, and its start's write of 4 quiets the kernel's drop_caches line)."""
+    more pages free than before (rises) is likely a drop of the page cache on the way (or
+    kswapd's refill, or frees an RCU grace period held back): init's sysmon drops without a word
+    (no -v, and its start's write of 4 quiets the kernel's drop_caches line). A lower bound: a
+    drop smaller than the start's own allocations shows no rise."""
 
     def __init__(self, linux: Booted, key: str):
         self.linux = linux
@@ -543,7 +545,7 @@ class Holders:
         kernel = [line.strip() for line in console.splitlines() if KERNEL_DROPPED in line]
         pytest.fail(
             f"{why}; buddyinfo after each step: " + "; ".join(self.history) + f"; free pages rose at a holder's"
-            f" start (a drop): {self.rises}; the kernel's drops (patches/0008): {kernel}"
+            f" start (likely a drop): {self.rises}; the kernel's drops (patches/0008): {kernel}"
         )
 
     def mpy(self) -> list[int]:
@@ -948,8 +950,9 @@ def test_page_cache_reclaim(linux):
     every drop). A block may still come back meanwhile: the kernel reclaims page cache itself
     when the free pages fall below its watermarks (kswapd, and an allocation's direct reclaim;
     linux.md, "Memory budget"), so the blocks it frees are taken by more sleepers again before
-    the next sysmon. That reclaim can also feed the sleepers' execs most of the reads' cache
-    (the emulator, 2026-11-25, one build of 16: 7 sleepers, the cache at its floor): a round
+    the next sysmon. The sleepers' execs can also get most of the reads' cache (the emulator,
+    2026-11-25, one build of 16: 7 sleepers, 40 kB of droppable cache left; that reclaim or
+    patches/0008's drop, not told apart then, the rounds count the latter): a round
     that leaves less than RECLAIM_DROPPABLE_MIN kills its sleepers and reads again, at most
     RECLAIM_ROUNDS rounds. Then the sysmon with the reclaim says it dropped the page cache,
     leaves at most a quarter of the droppable cache it found (what is left says the drop
@@ -982,7 +985,8 @@ def test_page_cache_reclaim(linux):
             return c + b - u - d - w, " ".join(f"{k} {v}" for k, v in zip(parts, (c, b, u, d, w), strict=True))
 
         rounds: list[str] = []
-        for _ in range(RECLAIM_ROUNDS):
+        for n in range(1, RECLAIM_ROUNDS + 1):
+            start = len(soc.uart_received())
             reads = 0
             for line in RECLAIM_READS:
                 if not free_large(linux):
@@ -1007,13 +1011,20 @@ def test_page_cache_reclaim(linux):
             cache, parts = droppable()
             if cache >= RECLAIM_DROPPABLE_MIN:
                 break
-            # The kernel's own reclaim gave the sleepers' execs the reads' cache: let them go
-            rounds.append(f"{seen}: {cache} kB of droppable page cache ({parts}), the sleepers killed")
+            # The sleepers' execs got the reads' cache (the kernel's reclaim, or patches/0008's
+            # drop: counted): let them go
+            kernel = soc.uart_received()[start:].decode(errors="replace").count(KERNEL_DROPPED)
+            rounds.append(
+                f"{seen}: {cache} kB of droppable page cache ({parts}), {kernel} of the kernel's drops"
+                f" (patches/0008), the sleepers killed"
+            )
+            if n == RECLAIM_ROUNDS:
+                break
             if holders:
                 command(linux, "kill " + " ".join(str(p) for p in holders))
             holders.clear()
             assert wait_large(linux), f"{seen}: no free block of order {BUSYBOX_ORDER} after the sleepers' kill"
-        else:
+        if cache < RECLAIM_DROPPABLE_MIN:
             raise AssertionError(
                 f"{'; '.join(rounds)}: less than {RECLAIM_DROPPABLE_MIN} kB in each of {RECLAIM_ROUNDS}"
             )

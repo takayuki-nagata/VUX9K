@@ -813,11 +813,12 @@ paths (`test_linux.py`'s `test_record_measurements`), the board's `hw_linux.py` 
     sleeping busyboxes take the free blocks of order 6 and up that are left (every dd or sleep
     is an exec of busybox, which needs such a block: reads alone can't leave none), wants no
     drop from a `sysmon -r 0`, takes what the kernel's reclaim gave back meanwhile with more
-    sleepers, then wants one back with sysmon's `dropped the page cache` line. The kernel's
-    reclaim can also feed the sleepers' execs nearly all of the reads' cache (2026-11-25, one
-    build in 16 with patches/0007: 7 sleepers, the cache at its floor before sysmon's turn).
-    So a round that leaves less than `RECLAIM_DROPPABLE_MIN` kills its sleepers and reads
-    again, at most `RECLAIM_ROUNDS` rounds.
+    sleepers, then wants one back with sysmon's `dropped the page cache` line. The sleepers'
+    execs can also get nearly all of the reads' cache (2026-11-25, one build in 16 with
+    patches/0007 and 0008: 7 sleepers, 40 kB of droppable cache left before sysmon's turn;
+    the kernel's reclaim or 0008's drop, not told apart then). So a round that leaves less than
+    `RECLAIM_DROPPABLE_MIN` kills its sleepers and reads again, at most `RECLAIM_ROUNDS` rounds,
+    and says how many of the kernel's drops (`KERNEL_DROPPED`) it saw.
 - **The card's busyboxes stay at order 5** (bbawk at 6; "Text tools and vi"), and their build
   stops above it: the processes of a pipe (`grep x F | sort | uniq -c`) each hold their block
   at once, and after the card's reads the free memory is in pieces, many of order 5 and below
