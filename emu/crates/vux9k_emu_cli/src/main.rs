@@ -20,6 +20,12 @@
 //! client (`--tcp PORT`, e.g. `vux_tool.py --port socket://localhost:PORT`).
 //! Interactive modes run at the board's speed (18 MHz, `--speed`), so the firmware's
 //! timeouts behave as on hardware; batch mode runs as fast as it can.
+//!
+//! What the host sends goes on the RX line at the host's spacing: each read from the
+//! socket or the terminal starts no earlier than the previous one's start plus the time
+//! between the two reads (`rx_start`), so a run loop that was descheduled doesn't hand
+//! the reads that queued up meanwhile to the UART back to back. The bytes of one read go
+//! back to back, as from the board's USB bridge when the host is late.
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -58,7 +64,9 @@ usage: vux9k-emu [options]
   --no-card           empty SD socket
   --stdio             UART <-> this terminal (input is sent line by line)
   --tcp PORT          UART <-> one TCP client on localhost:PORT
-  --speed X           emulated/real time ratio in interactive modes (default 1, 0 = unlimited)
+  --speed X           emulated/real time ratio in interactive modes (default 1, 0 = unlimited);
+                      the host's input keeps the gaps between its reads on the RX line
+                      (scaled by X, by 1 at 0), each read's bytes back to back
   --cycles N          stop after N clock cycles (default: unlimited, batch 100000000)
   --until TEXT        stop successfully once the UART output contains TEXT
   --trace FILE        write one line per executed instruction to FILE (- = stderr)
@@ -254,10 +262,35 @@ fn setup(o: &Opts) -> Result<Soc, String> {
     Ok(soc)
 }
 
-/// Bytes from the host side of the UART.
+/// The SoC clock (soc_pkg::CLK_HZ): board time for the pacing and the host's input.
+const CLK_HZ: f64 = 18_000_000.0;
+
+/// Longest gap between two host reads that `rx_start` keeps on the RX line. A longer one
+/// matters to no FIFO (32 bytes are 2.8 ms of the line), and an emulator slower than its
+/// `--speed` would otherwise put every read after a pause that much into the future.
+const MAX_HOST_GAP: Duration = Duration::from_millis(250);
+
+/// Bytes from the host side of the UART, with when the read returned them.
 enum Input {
-    Data(Vec<u8>),
+    Data(Vec<u8>, Instant),
     Closed,
+}
+
+/// The cycle a host read that returned at `at` starts on the RX line, given the previous
+/// read's (`Instant`, start cycle), the current cycle `now` and `--speed` (0, unlimited,
+/// counts as 1). The host's gap between the two reads (at most `MAX_HOST_GAP`) is kept
+/// after the previous start: a run loop that was late (descheduled while the reader went
+/// on reading) places the reads that queued up meanwhile at their host spacing instead
+/// of at one cycle, which overflowed the RX FIFO (2026-11-26: a 324 ms stall, 4-6 reads
+/// of 16 B at one cycle, 2 B dropped). An emulator already past that point gets `now`.
+fn rx_start(prev: Option<(Instant, u64)>, at: Instant, now: u64, speed: f64) -> u64 {
+    let Some((prev_at, prev_start)) = prev else {
+        return now;
+    };
+    let gap = at.saturating_duration_since(prev_at).min(MAX_HOST_GAP);
+    let scale = if speed > 0.0 { speed } else { 1.0 };
+    let gap_cycles = (gap.as_secs_f64() * CLK_HZ * scale).round() as u64;
+    now.max(prev_start.saturating_add(gap_cycles))
 }
 
 fn spawn_reader(mut r: impl Read + Send + 'static) -> Receiver<Input> {
@@ -271,7 +304,8 @@ fn spawn_reader(mut r: impl Read + Send + 'static) -> Receiver<Input> {
                     return;
                 }
                 Ok(n) => {
-                    if tx.send(Input::Data(buf[..n].to_vec())).is_err() {
+                    let at = Instant::now();
+                    if tx.send(Input::Data(buf[..n].to_vec(), at)).is_err() {
                         return;
                     }
                 }
@@ -376,11 +410,17 @@ fn main() -> ExitCode {
     let mut found = false;
     let mut stop = Stop::Budget;
     let mut host_closed = false;
+    // The last host read: when it returned, and the cycle it was put on the RX line at
+    let mut last_read: Option<(Instant, u64)> = None;
     'run: while soc.cycle < budget {
         if let Some(rx) = &input {
             loop {
                 match rx.try_recv() {
-                    Ok(Input::Data(d)) => soc.uart_send(&d),
+                    Ok(Input::Data(d, at)) => {
+                        let c = rx_start(last_read, at, soc.cycle, speed);
+                        soc.uart_send_from(&d, c);
+                        last_read = Some((at, c));
+                    }
                     Ok(Input::Closed) | Err(TryRecvError::Disconnected) => {
                         host_closed = true;
                         break;
@@ -420,7 +460,7 @@ fn main() -> ExitCode {
             break;
         }
         if speed > 0.0 {
-            let due = Duration::from_secs_f64(soc.cycle as f64 / 18_000_000.0 / speed);
+            let due = Duration::from_secs_f64(soc.cycle as f64 / CLK_HZ / speed);
             if let Some(wait) = due.checked_sub(start.elapsed()) {
                 std::thread::sleep(wait);
             }
@@ -461,5 +501,115 @@ fn main() -> ExitCode {
         Stop::ToHost(_) => ExitCode::from(1),
         Stop::Budget if o.until.is_some() && !found => ExitCode::from(1),
         Stop::Budget => ExitCode::SUCCESS,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vux9k_emu::periph::uart::FRAME;
+
+    const MS: u64 = 18_000;
+
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    #[test]
+    fn first_read_starts_now() {
+        assert_eq!(rx_start(None, Instant::now(), 1234, 1.0), 1234);
+    }
+
+    #[test]
+    fn emulator_ahead_starts_now() {
+        let t0 = Instant::now();
+        assert_eq!(
+            rx_start(Some((t0, 1000)), t0 + ms(80), 10_000_000, 1.0),
+            10_000_000
+        );
+    }
+
+    /// The run loop late by 324 ms, then four reads that returned 80 ms apart drained at
+    /// one cycle: they keep their spacing.
+    fn late_run_loop(speed: f64) -> Vec<u64> {
+        let t0 = Instant::now();
+        let now = 5_000_000;
+        let mut prev = None;
+        let mut starts = Vec::new();
+        for i in 0..4 {
+            let c = rx_start(prev, t0 + ms(80 * i), now, speed);
+            prev = Some((t0 + ms(80 * i), c));
+            starts.push(c);
+        }
+        starts
+    }
+
+    #[test]
+    fn late_run_loop_keeps_the_host_spacing() {
+        let s = late_run_loop(1.0);
+        assert_eq!(
+            s,
+            [
+                5_000_000,
+                5_000_000 + 80 * MS,
+                5_000_000 + 160 * MS,
+                5_000_000 + 240 * MS
+            ]
+        );
+    }
+
+    #[test]
+    fn speed_scales_the_gap() {
+        assert_eq!(late_run_loop(2.0)[1], 5_000_000 + 160 * MS);
+        // --speed 0 (unlimited) counts as 1
+        assert_eq!(late_run_loop(0.0), late_run_loop(1.0));
+    }
+
+    #[test]
+    fn a_long_gap_is_capped() {
+        let t0 = Instant::now();
+        assert_eq!(rx_start(Some((t0, 0)), t0 + ms(10_000), 100, 1.0), 250 * MS);
+    }
+
+    /// The run loop's glue on the SoC's UART: four reads of 16 B drained at one cycle, a
+    /// guest that empties the RX FIFO every 20 ms. Placed by `rx_start` nothing drops; at
+    /// one cycle (as before) 64 B arrive within 6 ms and 32 drop. `host_send_done` follows
+    /// the last start, so the CLI's end condition waits for it.
+    fn drops(spaced: bool) -> (u64, u64) {
+        let mut soc = Soc::new(Profile::Real);
+        let t0 = Instant::now();
+        let mut prev = None;
+        let mut last = 0;
+        for i in 0..4u64 {
+            let at = t0 + ms(80 * i);
+            let c = if spaced {
+                rx_start(prev, at, soc.cycle, 1.0)
+            } else {
+                soc.cycle
+            };
+            soc.uart_send_from(&[b'a' + i as u8; 16], c);
+            prev = Some((at, c));
+            last = c;
+        }
+        let done = soc.periph.uart.host_send_done();
+        assert!(done > last + 15 * FRAME);
+        let uart = &mut soc.periph.uart;
+        let mut c = 0;
+        while c <= done + 20 * MS {
+            c += 20 * MS;
+            while uart.rx_level(c) > 0 {
+                uart.read(0, c);
+                c += 1;
+            }
+        }
+        (uart.rx_dropped(c), done)
+    }
+
+    #[test]
+    fn spaced_reads_fit_a_slow_guest() {
+        let (dropped, done) = drops(true);
+        assert_eq!(dropped, 0);
+        assert!(done > 240 * MS);
+        assert_eq!(drops(false).0, 32);
     }
 }

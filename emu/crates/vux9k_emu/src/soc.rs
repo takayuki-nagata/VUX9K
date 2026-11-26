@@ -1284,7 +1284,14 @@ impl Soc {
     /// The host sends `bytes` to the UART, starting now (back to back after anything
     /// still being sent).
     pub fn uart_send(&mut self, bytes: &[u8]) {
-        self.periph.uart.host_send(bytes, self.cycle, false);
+        self.uart_send_from(bytes, self.cycle);
+    }
+
+    /// The host sends `bytes` to the UART, starting no earlier than cycle `c` (now, if `c`
+    /// has passed; back to back after anything still being sent). The CLI's run loop puts
+    /// a read from its socket on the line at the host's spacing this way.
+    pub fn uart_send_from(&mut self, bytes: &[u8], c: u64) {
+        self.periph.uart.host_send(bytes, c.max(self.cycle), false);
     }
 
     /// UART output the host has completely received so far.

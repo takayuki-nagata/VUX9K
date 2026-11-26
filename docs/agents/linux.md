@@ -565,7 +565,8 @@ prefix key: Ctrl+] then `p`, `g` or `t` (`q` quits, Ctrl+] twice sends one to th
   kernel lines spliced into lines, headers and blocks), `test_linux.py`'s `test_vuxlink` (both
   ways with the card's vuxlink, the RX FIFO's dropped count unchanged), the board's
   `hw_linux.py` (`link`: a 4 KB round trip with `[TIME]` lines; not on the emulator's CLI,
-  which hands what reached its socket while it was descheduled to the UART back to back).
+  whose reader still hands what reached the socket before it read it, one read, to the UART
+  back to back, as a whole stopped CLI does: "Typing at the shell").
 
 ## Users and root
 
@@ -1057,7 +1058,19 @@ each use** (package `vux9k-bbtools`, `linux_workspace/userland/bbtools/`), in
   the shell has echoed the line up to it (`send_line`): the host's clock doesn't say when its
   bytes reach the UART. The emulator's CLI, descheduled on a busy CI host, once handed a
   probe's queued chunks to the UART at once and lost its echo (`test_linux.py`'s
-  `test_board_script_with_emulator_stalls` stops the emulator while a line is typed). vi's
+  `test_board_script_with_emulator_stalls` stops the emulator while a line is typed: the
+  whole process, reader too, so what the host wrote meanwhile is one read and goes back to
+  back by design). The CLI's reader thread stamps each read with its `Instant`, and the run
+  loop puts a read on the RX line no earlier than the previous read's start plus the host's
+  gap between them (`rx_start` in `vux9k_emu_cli`, the gap at most 250 ms, scaled by
+  `--speed`, by 1 at `--speed 0`; normally the emulator is past that point and it starts at
+  once). Before that the run loop handed every read it found at a slice's start to the UART
+  at one cycle: 2026-11-26, a host load of 3-4 stalled the run loop thread ~324 ms while the
+  reader went on taking the paced paste's 16 B reads ~80 ms apart, and on resume 4-6 of them
+  went out at one cycle and 2 B dropped (the probe branch's counts; the guest was never the
+  cause). Bytes that reach the socket before the reader reads them (one read holding several
+  host writes, also seen once with 32 B) still go back to back, as from the board's USB
+  bridge when the host is late. vi's
   keys, the paste and the lines after it go by the host's clock. A kernel message can land in
   the middle of an echo or a reply (random's `crng init done` at ~255 s of guest time, where the
   emulator's run of the script is at its commands), so the script looks for echoes, prompts and
@@ -1078,7 +1091,10 @@ each use** (package `vux9k-bbtools`, `linux_workspace/userland/bbtools/`), in
   SoC that has dropped a byte. `hw_linux.py` does the same after the card is unmounted, then
   ends with `reboot` and a second boot (`[PASTE]` lines: the lines that came through, as the board has no counter of dropped bytes;
   the paced paste must pass all of them, the one back to back is only recorded). A lost LF can
-  leave a line open, so it types an empty line before `PASTE_DONE`.
+  leave a line open, so it types an empty line before `PASTE_DONE`. On the emulator's CLI the
+  paced paste keeps its 20 ms gaps on the RX line also when the run loop was descheduled (its
+  chunks went out at one cycle before, and a 324 ms stall dropped 2 B of them: "Typing at the
+  shell"); chunks the reader takes in one read still go back to back.
   Measured (2026-11-15, 63cd76b, on the poll timer): back to back, the emulator dropped 171-176
   of the 208 bytes and 1 of 8 lines came through, the board 2 of 8; paced, 8 of 8 on both, and on the board the
   `keys` session's arrow split 20 ms apart still read as one key through the USB bridge.

@@ -32,8 +32,8 @@ eqy can't see this (zero-delay models, and both sides of eqy come from Yosys). S
   hold `firmware.hex` under the known ROM mapping). Run it after RTL changes, before
   flashing a new bitstream. If you change `hw_test`'s tests, take the new checksums
   from the emulator (`sim/emu/test_hw_test.py` prints them on failure).
-- **`CLK_HZ` has copies that must change with it**, all but one written out by hand: the emulator (`uart::BIT`, `sdspi::HALF_PERIOD`/`CLK_HZ`, the CLI's real-time
-  pacing), `fw_common::map` (`TICKS_PER_*`, `SD_DIV_INIT`), `fw_drivers` (`timer.rs`: `ms_ticks`'s shifts, which a compile-time
+- **`CLK_HZ` has copies that must change with it**, all but one written out by hand: the emulator (`uart::BIT`, `sdspi::HALF_PERIOD`/`CLK_HZ`, the CLI's `CLK_HZ`: real-time
+  pacing and the host's gaps on the RX line), `fw_common::map` (`TICKS_PER_*`, `SD_DIV_INIT`), `fw_drivers` (`timer.rs`: `ms_ticks`'s shifts, which a compile-time
   assert holds to `TICKS_PER_MS`; its delays and `fw_drivers::sdcard`'s 10 us CS delay follow
   `map::TICKS_PER_*`), the first stage's banner, Zephyr
   (`timebase-frequency`/`clock-frequency` in `vux9k-common.dtsi`,
