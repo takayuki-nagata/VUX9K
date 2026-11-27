@@ -15,4 +15,4 @@ crate-type = ["cdylib"]
 [dependencies]
 # Renamed: this cdylib itself is named vux9k_emu (the Python module name)
 emu_core = { package = "vux9k_emu", path = "../vux9k_emu" }
-pyo3 = { version = "0.23", features = ["extension-module", "abi3-py310"] }
+pyo3 = { version = "0.30", features = ["extension-module", "abi3-py310"] }
