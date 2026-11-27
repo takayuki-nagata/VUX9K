@@ -263,8 +263,10 @@ RUST_COV_EMU_TARGET = $(CURDIR)/$(RUST_COV_DIR)/emu-target
 RUST_COV_EMU_ENV = export CARGO_TARGET_DIR=$(RUST_COV_EMU_TARGET) PYO3_PYTHON=$$(command -v $(PYTHON)) && \
 	cov_env=$$(cd emu && $(CARGO) llvm-cov show-env --sh --release) && eval "$$cov_env"
 # fw_common unoptimized: the test profile inherits dev's opt-level "z", whose line counts change
-# with the codegen split (CARGO_INCREMENTAL=0, as on the Actions runner, lost 22 lines)
-RUST_COV_FW_ENV = CARGO_PROFILE_TEST_OPT_LEVEL=0
+# with the codegen split (CARGO_INCREMENTAL=0, as on the Actions runner, lost 22 lines). And not
+# incremental anywhere, as the Actions runner's toolchain step sets it: an inlined function's
+# counts depended on it (LineBuf::feed, 12 lines, 2026-11), so every machine measures the same
+RUST_COV_FW_ENV = CARGO_PROFILE_TEST_OPT_LEVEL=0 CARGO_INCREMENTAL=0
 # Checked before the (long) prerequisites below
 coverage-rust-tool:
 	@$(CARGO) llvm-cov --version >/dev/null 2>&1 || \

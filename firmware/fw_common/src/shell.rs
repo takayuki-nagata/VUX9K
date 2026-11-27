@@ -50,7 +50,9 @@ impl LineBuf {
     /// Take one received byte: printable ASCII is added, backspace or DEL removes the last
     /// byte, carriage return ends the line; line feed (after a carriage return) and other
     /// control bytes are ignored.
-    #[inline(always)]
+    // Not forced inline under cargo-llvm-cov (`cfg(coverage)`): a non-incremental build counted
+    // the inlined copies nowhere (quality.md, "Rust coverage"); the firmware still inlines it
+    #[cfg_attr(not(coverage), inline(always))]
     pub fn feed(&mut self, b: u8) -> Key {
         match b {
             b'\r' => Key::Enter,

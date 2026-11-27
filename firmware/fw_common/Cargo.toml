@@ -33,3 +33,7 @@ link = []
 [[example]]
 name = "fat_host"
 required-features = ["fat-full", "fat-check"]
+
+# cargo-llvm-cov sets cfg(coverage) (shell.rs: LineBuf::feed)
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(coverage)'] }
