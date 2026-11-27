@@ -1,0 +1,30 @@
+# The Python packages CI's virtualenv installs, locked with every transitive dependency's
+# SHA-256 in requirements-ci.txt (installed with --require-hashes; docs/agents/dist-release.md,
+# "Pinning external inputs"). After editing this file, regenerate the lock:
+#   uv pip compile --universal --python-version 3.13 --generate-hashes \
+#     scripts/requirements-ci.in -o scripts/requirements-ci.txt
+cocotb==2.0.1
+pytest==9.1.1
+ruff==0.16.8
+mypy==2.4.0
+cocotb-coverage==2.0
+python-constraint==1.4.0
+pyyaml==6.0.3
+pyserial==3.5
+# hack_tools' m2h (the Hack toolchain's C-to-Hack step), its release archive
+m2h @ https://github.com/takayuki-nagata/hack_tools/releases/download/v0.2.0/m2h-0.2.0.tar.gz
+# Zephyr's scripts/requirements-base.txt at the zephyr commit ci.yml pins (v3.7.2)
+pyelftools>=0.29
+PyYAML>=6.0
+pykwalify
+canopen
+packaging
+progress
+psutil
+pylink-square
+pyserial
+requests
+anytree
+intelhex
+west>=0.14.0
+windows-curses; sys_platform == "win32"

@@ -39,7 +39,7 @@ HACK_BUILD_DIR := $(BUILD_DIR)/hack
 ZEPHYR_BUILD_DIR ?= $(BUILD_DIR)/zephyr
 SYNTH_DIR := $(BUILD_DIR)/synth
 
-.PHONY: all hello apps micropython-src linux-src linux-rootfs linux linux-dist linux-sweep test-linux-emu test-sysmon-host test-fatcheck-host test-vuxlink-host prev-release build-micropython sim-stage2 sim-zephyr-demo-gls sim-hw-suite-emu lint-rtl check-rtl-syntax coverage-fcov mutation act4-elfs test-act4 test-act4-gls test-act4-emu test-isa-waits emu emu-py emu-test emu-bench test-isa-emu test-emu test-fw-host test-fat firmware-size coverage-fw coverage-rust coverage-rust-tool sim-lockstep sim-lockstep-slow veryl check check-paths fmt test test-ci test-hw test-hw-dist test-hw-irq-echo test-hw-irq-echo-dist test-hw-linux test-hw-linux-dist test-hw-upgrade dist check-dist test-hardware build synth-top pnr bitstream build-hw prog-sram prog-flash clean venv setup firmware hwtest hw-smoke sim-unit sim-psram-contract sim-psram-icarus sim-unit-random sim-boot sim-soc sim test-isa test-isa-gls zephyr-bc-lib build-zephyr build-zephyr-demo build-zephyr-irq-echo sim-zephyr-repl sim-zephyr-demo-rtl sim-zephyr-irq-echo-rtl sim-zephyr submodule-sync install-hack-tools build-hack sim-hack-emu sim-hack-pytest sim-hack-rtl sim-hack sim-hw-flow sim-gls-hw-flow sim-soc-fast sim-soc-fast-icarus sim-soc-gls-fast sim-gls-unit sim-gls sim-soc-mmio sim-sd-quirks sim-hw-flow-icarus test-slow test-sim sta coverage eqy timing FORCE
+.PHONY: all hello apps micropython-src linux-src linux-rootfs linux linux-dist linux-sweep test-linux-emu test-sysmon-host test-fatcheck-host test-vuxlink-host prev-release build-micropython sim-stage2 sim-zephyr-demo-gls sim-hw-suite-emu lint-rtl check-rtl-syntax coverage-fcov mutation act4-elfs test-act4 test-act4-gls test-act4-emu test-isa-waits emu emu-py emu-test emu-bench test-isa-emu test-emu test-fw-host test-fat firmware-size coverage-fw coverage-rust coverage-rust-tool sim-lockstep sim-lockstep-slow veryl check check-paths fmt test test-ci test-hw test-hw-dist test-hw-irq-echo test-hw-irq-echo-dist test-hw-linux test-hw-linux-dist test-hw-upgrade dist check-dist test-hardware build synth-top pnr bitstream build-hw prog-sram prog-flash clean venv setup firmware hwtest hw-smoke sim-unit sim-psram-contract sim-psram-icarus sim-unit-random sim-boot sim-soc sim test-isa test-isa-gls zephyr-bc-lib build-zephyr build-zephyr-demo build-zephyr-irq-echo sim-zephyr-repl sim-zephyr-demo-rtl sim-zephyr-irq-echo-rtl sim-zephyr submodule-sync install-hack-tools install-has install-msp430-gcc python-deps build-hack sim-hack-emu sim-hack-pytest sim-hack-rtl sim-hack sim-hw-flow sim-gls-hw-flow sim-soc-fast sim-soc-fast-icarus sim-soc-gls-fast sim-gls-unit sim-gls sim-soc-mmio sim-sd-quirks sim-hw-flow-icarus test-slow test-sim sta coverage eqy timing FORCE
 
 all: test-ci
 
@@ -51,8 +51,12 @@ $(VENV_PATH)/bin/activate:
 		$(UV) venv $(VENV_PATH) --python 3.13; \
 	fi
 
-setup: venv
-	$(UV) pip install --python $(VENV_PATH)/bin/python cocotb pytest pyserial ruff mypy cocotb-coverage python-constraint pyyaml
+# The Python packages, every one checked against the sha256 in the lock (CI installs the same;
+# docs/agents/dist-release.md, "Pinning external inputs")
+python-deps: venv
+	$(UV) pip install --python $(VENV_PATH)/bin/python --require-hashes -r scripts/requirements-ci.txt
+
+setup: python-deps
 	@if [ -d ".git" ]; then \
 		echo "Configuring Git core.hooksPath to .githooks..."; \
 		git config core.hooksPath .githooks; \
@@ -62,6 +66,7 @@ check-paths:
 	$(PYTHON) scripts/check_no_absolute_paths.py
 
 check: check-paths
+	$(PYTHON) scripts/check_pins.py
 	$(PYTHON) scripts/check_agent_docs.py
 	$(VERYL) fmt --check
 	$(VERYL) check
@@ -263,7 +268,7 @@ RUST_COV_FW_ENV = CARGO_PROFILE_TEST_OPT_LEVEL=0
 # Checked before the (long) prerequisites below
 coverage-rust-tool:
 	@$(CARGO) llvm-cov --version >/dev/null 2>&1 || \
-		{ echo "coverage-rust needs cargo-llvm-cov (version: ci.yml): cargo install cargo-llvm-cov --locked"; exit 1; }
+		{ echo "coverage-rust needs cargo-llvm-cov: cargo install cargo-llvm-cov --version <ci.yml's> --locked"; exit 1; }
 coverage-rust: coverage-rust-tool firmware hwtest build-hack build-zephyr build-zephyr-demo apps act4-elfs sim-lockstep
 	rm -rf $(RUST_COV_DIR)/python $(RUST_COV_REPORT) && mkdir -p $(RUST_COV_DIR)/python $(RUST_COV_REPORT)
 	$(RUST_COV_EMU_ENV) && cd emu && $(CARGO) llvm-cov clean --workspace && \
@@ -568,27 +573,46 @@ build-micropython:
 
 # ===== Hack 16-bit Toolchain & Firmware =====
 
-MSP430_GCC_URL ?= https://dr-download.ti.com/software-development/ide-configuration-compiler-or-debugger/MD-LlCjWuAbzH/9.3.1.2/msp430-gcc-9.3.1.11_linux64.tar.bz2
+# The Hack toolchain's downloads, each checked against its sha256 before it is unpacked (the
+# URLs stay literal: make_dist.py's PINS read the versions from them). m2h, the same hack_tools
+# release, comes from the Python lock (python-deps). An installed `has` or msp430-gcc is kept.
+HAS_URL = https://github.com/takayuki-nagata/hack_tools/releases/download/v0.2.0/has-v0.2.0-linux-x86_64.tar.gz
+HAS_SHA256 = 19427ad58f15f065c21483f7ab4469c8b80094edad0375a6913e66a44150d6dc
+MSP430_GCC_URL = https://dr-download.ti.com/software-development/ide-configuration-compiler-or-debugger/MD-LlCjWuAbzH/9.3.1.2/msp430-gcc-9.3.1.11_linux64.tar.bz2
+MSP430_GCC_SHA256 = b60851b61565e3ddd2193298a3fac5120c2402597174106cc5f8482b9e9986e6
 LOCAL_MSP430_DIR ?= $(HOME)/.local/msp430-gcc
 
-install-hack-tools:
-	@echo "=== Installing Hack Toolchain (has, m2h & msp430-gcc) ==="
+# fetch_checked URL,SHA256,FILE (shell, inside a recipe's `if`): FILE only once it matches
+fetch_checked = mkdir -p $(dir $(3)) && \
+	curl -fsSL --retry 3 --connect-timeout 30 --max-time 900 -o $(3).part $(1) && \
+	echo "$(2)  $(3).part" | sha256sum -c - && mv $(3).part $(3)
+
+install-has:
 	@mkdir -p $(HOME)/.local/bin
 	@if [ ! -f "$(HOME)/.local/bin/has" ]; then \
-		TMP_DIR=$$(mktemp -d); \
-		curl -sL https://github.com/takayuki-nagata/hack_tools/releases/download/v0.2.0/has-v0.2.0-linux-x86_64.tar.gz | tar -xz -C "$$TMP_DIR" && \
+		$(call fetch_checked,$(HAS_URL),$(HAS_SHA256),$(BUILD_DIR)/downloads/has.tar.gz) && \
+		TMP_DIR=$$(mktemp -d) && tar -xzf $(BUILD_DIR)/downloads/has.tar.gz -C "$$TMP_DIR" && \
 		cp "$$TMP_DIR"/has*/has $(HOME)/.local/bin/has && \
 		chmod +x $(HOME)/.local/bin/has && \
-		rm -rf "$$TMP_DIR"; \
+		rm -rf "$$TMP_DIR" $(BUILD_DIR)/downloads/has.tar.gz; \
 	fi
-	@if ! which msp430-gcc >/dev/null 2>&1 && ! which msp430-elf-gcc >/dev/null 2>&1 && [ ! -f "$(HOME)/.local/bin/msp430-gcc" ]; then \
+
+install-msp430-gcc:
+	@mkdir -p $(HOME)/.local/bin
+	@if ! which msp430-gcc >/dev/null 2>&1 && ! which msp430-elf-gcc >/dev/null 2>&1 && [ ! -x "$(LOCAL_MSP430_DIR)/bin/msp430-elf-gcc" ]; then \
 		echo "Installing MSP430 GCC toolchain to $(LOCAL_MSP430_DIR)..."; \
-		mkdir -p $(LOCAL_MSP430_DIR); \
-		curl -fsSL $(MSP430_GCC_URL) | tar -xjf - -C $(LOCAL_MSP430_DIR) --strip-components=1 && \
+		$(call fetch_checked,$(MSP430_GCC_URL),$(MSP430_GCC_SHA256),$(BUILD_DIR)/downloads/msp430-gcc.tar.bz2) && \
+		rm -rf $(LOCAL_MSP430_DIR) && mkdir -p $(LOCAL_MSP430_DIR) && \
+		tar -xjf $(BUILD_DIR)/downloads/msp430-gcc.tar.bz2 -C $(LOCAL_MSP430_DIR) --strip-components=1 && \
+		rm -f $(BUILD_DIR)/downloads/msp430-gcc.tar.bz2; \
+	fi
+	@if [ -x "$(LOCAL_MSP430_DIR)/bin/msp430-elf-gcc" ]; then \
 		ln -sf $(LOCAL_MSP430_DIR)/bin/msp430-elf-gcc $(HOME)/.local/bin/msp430-gcc && \
 		ln -sf $(LOCAL_MSP430_DIR)/bin/msp430-elf-gcc $(HOME)/.local/bin/msp430-elf-gcc; \
 	fi
-	$(UV) pip install --python $(VENV_PATH)/bin/python https://github.com/takayuki-nagata/hack_tools/releases/download/v0.2.0/m2h-0.2.0.tar.gz
+
+install-hack-tools: install-has install-msp430-gcc python-deps
+	@echo "=== Hack Toolchain installed (has, msp430-gcc; m2h from the Python lock) ==="
 
 build-hack:
 	@echo "=== Building Hack 16-bit C/Asm Firmware ==="

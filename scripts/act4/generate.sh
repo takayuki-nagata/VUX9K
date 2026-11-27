@@ -10,7 +10,8 @@
 # usage: generate.sh OUT_DIR      (make act4-elfs: OUT_DIR = build/act4/<key>)
 set -euo pipefail
 
-IMAGE=ghcr.io/riscv/act4:4.1.0   # riscv-arch-test 4.1.0, Sail 0.13.1
+# riscv-arch-test 4.1.0, Sail 0.13.1; by digest, which a re-pushed tag cannot change
+IMAGE=ghcr.io/riscv/act4:4.1.0@sha256:299dc630299cdcc327464fb8e83406e07bbe3a6a6ce3ba5aaa47b180ba9916a0
 here=$(cd "$(dirname "$0")" && pwd)
 out=$1
 

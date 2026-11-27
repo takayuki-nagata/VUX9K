@@ -35,12 +35,14 @@ jobs:
           version: "0.11.6"
           require-checksums: true
           enable-cache: true
-          # No uv.lock/requirements*.txt is tracked (the pins live in this file), so key
-          # the uv cache on the workflow itself instead of the default glob matching nothing
-          cache-dependency-glob: .github/workflows/ci.yml
+          # The Python packages' hash lock (make python-deps)
+          cache-dependency-glob: scripts/requirements-ci.txt
 
       - name: Check No Hardcoded Absolute Paths
         run: python3 scripts/check_no_absolute_paths.py
+
+      - name: Check External Inputs Are Pinned
+        run: python3 scripts/check_pins.py
 
       - name: Setup OSS CAD Suite (Yosys, Icarus, Verilator, etc.)
         uses: YosysHQ/setup-oss-cad-suite@c7845bc0d335c8076aa22047e85972caa8a916df # v4.1.0
@@ -87,29 +89,30 @@ jobs:
         if: steps.cache-cargo-llvm-cov.outputs.cache-hit != 'true'
         run: cargo install cargo-llvm-cov --version 0.9.1 --locked
 
+      # The Hack toolchain's downloads and their sha256s are the Makefile's (install-has,
+      # install-msp430-gcc); m2h comes with the Python lock below
+      - name: Hack toolchain pins
+        id: hack-pin
+        run: echo "sha256=$(sed -n 's/^MSP430_GCC_SHA256 = //p' Makefile)" >> "$GITHUB_OUTPUT"
+
       - name: Cache MSP430 GCC Toolchain
-        id: cache-msp430-gcc
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.local/msp430-gcc
-          key: ${{ runner.os }}-msp430-gcc-9.3.1.11
+          key: ${{ runner.os }}-msp430-gcc-${{ steps.hack-pin.outputs.sha256 }}
 
-      - name: Install Hack Toolchain (has, m2h & msp430-gcc)
+      - name: Install Hack Toolchain (has & msp430-gcc)
         run: |
-          mkdir -p ~/.local/bin
-          TMP_DIR=$(mktemp -d)
-          curl -sL https://github.com/takayuki-nagata/hack_tools/releases/download/v0.2.0/has-v0.2.0-linux-x86_64.tar.gz | tar -xz -C "$TMP_DIR"
-          cp "$TMP_DIR"/has*/has ~/.local/bin/has
-          chmod +x ~/.local/bin/has
-          rm -rf "$TMP_DIR"
-          if [ "${{ steps.cache-msp430-gcc.outputs.cache-hit }}" != "true" ]; then
-            mkdir -p ~/.local/msp430-gcc
-            curl -fsSL https://dr-download.ti.com/software-development/ide-configuration-compiler-or-debugger/MD-LlCjWuAbzH/9.3.1.2/msp430-gcc-9.3.1.11_linux64.tar.bz2 | tar -xjf - -C ~/.local/msp430-gcc --strip-components=1
-          fi
-          ln -sf ~/.local/msp430-gcc/bin/msp430-elf-gcc ~/.local/bin/msp430-gcc
-          ln -sf ~/.local/msp430-gcc/bin/msp430-elf-gcc ~/.local/bin/msp430-elf-gcc
+          make install-has install-msp430-gcc
           echo "$HOME/.local/msp430-gcc/bin" >> $GITHUB_PATH
           echo "$HOME/.local/bin" >> $GITHUB_PATH
+
+      - name: Setup Python Virtualenv & Dependencies
+        run: |
+          uv python install 3.13
+          uv venv --python 3.13 .venv
+          # Every package from the hash lock (m2h and Zephyr's requirements-base.txt included)
+          make python-deps
 
       - name: Cache Zephyr SDK & Workspace
         id: cache-zephyr
@@ -118,18 +121,31 @@ jobs:
           path: |
             ~/.local/zephyr-sdk-0.16.8
             ~/zephyrproject
-          key: ${{ runner.os }}-zephyr-sdk-0.16.8-riscv-v1
+          key: ${{ runner.os }}-zephyr-sdk-0.16.8-riscv-v2
 
       - name: Install Zephyr Toolchain & West (if not cached)
         if: steps.cache-zephyr.outputs.cache-hit != 'true'
+        # Each archive checked against the release's own sha256.sum (dist-release.md, "Pinning
+        # external inputs"); the riscv toolchain is unpacked here, since setup.sh would fetch
+        # it unchecked (it skips a toolchain whose directory exists). west is the lock's (.venv)
         run: |
           mkdir -p ~/.local
-          wget -q https://github.com/zephyrproject-rtos/sdk-ng/releases/download/v0.16.8/zephyr-sdk-0.16.8_linux-x86_64_minimal.tar.xz
-          tar -xf zephyr-sdk-0.16.8_linux-x86_64_minimal.tar.xz -C ~/.local/
-          rm zephyr-sdk-0.16.8_linux-x86_64_minimal.tar.xz
+          REL=https://github.com/zephyrproject-rtos/sdk-ng/releases/download/v0.16.8
+          SDK=zephyr-sdk-0.16.8_linux-x86_64_minimal.tar.xz
+          TC=toolchain_linux-x86_64_riscv64-zephyr-elf.tar.xz
+          wget -q "$REL/$SDK" "$REL/$TC"
+          echo "c323afcd22149ef0f217759a478bf8b3a42d2e36c89b653a0b875db88d7677e4  $SDK" | sha256sum -c -
+          echo "de284cb58a7c4afb6a240aebf9a22eadad50999a12a83b5de29cba9822802690  $TC" | sha256sum -c -
+          tar -xf "$SDK" -C ~/.local/
+          tar -xf "$TC" -C ~/.local/zephyr-sdk-0.16.8/
+          rm "$SDK" "$TC"
           cd ~/.local/zephyr-sdk-0.16.8 && ./setup.sh -t riscv64-zephyr-elf -h -c
-          uv tool run west init ~/zephyrproject -m https://github.com/zephyrproject-rtos/zephyr --mr v3.7.2
-          cd ~/zephyrproject && uv tool run west update -n -o=--depth=1
+          cd "$GITHUB_WORKSPACE"
+          .venv/bin/west init ~/zephyrproject -m https://github.com/zephyrproject-rtos/zephyr --mr v3.7.2
+          # The tag must still name the commit it named when it was pinned; the modules
+          # below it are pinned by commit in its west.yml
+          test "$(git -C ~/zephyrproject/zephyr rev-parse HEAD)" = bbbf8b30094dacd0d6830946ba206bcec8af6b0c
+          cd ~/zephyrproject && "$GITHUB_WORKSPACE/.venv/bin/west" update -n -o=--depth=1
 
       # MicroPython's release tarball (~160 MB) and bc_clone_py's archive, unpacked by `make
       # micropython-src` into vendor/; keyed on the Makefile's pinned sha256s, so the pins live
@@ -145,12 +161,6 @@ jobs:
             vendor/micropython-*/
             vendor/bc_clone_py/
           key: ${{ runner.os }}-micropython-${{ steps.micropython-pin.outputs.sha256 }}
-
-      - name: Setup Python Virtualenv & Dependencies
-        run: |
-          uv python install 3.13
-          uv venv --python 3.13 .venv
-          uv pip install --python .venv/bin/python cocotb==2.0.1 pytest==9.1.1 ruff==0.16.8 mypy==2.4.0 cocotb-coverage==2.0 python-constraint==1.4.0 pyyaml==6.0.3 https://github.com/takayuki-nagata/hack_tools/releases/download/v0.2.0/m2h-0.2.0.tar.gz -r $HOME/zephyrproject/zephyr/scripts/requirements-base.txt
 
       # riscv-arch-test's ACT4 tests: generated with the upstream image (docker) only when
       # scripts/act4/ changed; make test-act4* (in test-sim) runs them
@@ -249,7 +259,7 @@ jobs:
           version: "0.11.6"
           require-checksums: true
           enable-cache: true
-          cache-dependency-glob: .github/workflows/ci.yml
+          cache-dependency-glob: scripts/requirements-ci.txt
 
       - name: Install Host Dependencies
         run: |
@@ -295,7 +305,7 @@ jobs:
         run: |
           uv python install 3.13
           uv venv --python 3.13 .venv
-          uv pip install --python .venv/bin/python pytest==9.1.1 pyserial==3.5
+          make python-deps
 
       - name: Build the Kernel and Boot It on the Emulator
         run: |

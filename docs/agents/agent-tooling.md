@@ -40,7 +40,8 @@ when their trigger happens.
   map in AGENTS.md.
 - **A Makefile target is renamed or its sources change** (`SOC_RTL_SRCS`, `check`, `lint-rtl`):
   `stop_check.py`, `check-rtl-syntax`, the skills.
-- **A tool pin changes in ci.yml** (veryl, OSS CAD Suite, ruff, mypy, Rust): `NOISE`, the hook
+- **A tool pin changes** in ci.yml (veryl, OSS CAD Suite, Rust) or in the Python lock
+  (`scripts/requirements-ci.in`: ruff, mypy): `NOISE`, the hook
   timings, the fmt/check commands.
 - **A rule changes in a guide**: `sync-points.md` and the two agents' bodies.
 - **At the end of every development stage**, and before the changes known to move things:

@@ -116,7 +116,7 @@ test can't pass vacuously (the old ACT harness could, see above). `make test-act
 `tb_hex_runner`, with the riscv-tests' `tohost` (1 = PASS, 3 = FAIL); failure details go
 to the testbench's console word (`console.txt` in the run directory). Things to know:
 - **The ELFs are generated, not committed.** `make act4-elfs` (`scripts/act4/act4_elfs.py`)
-  runs `scripts/act4/generate.sh`, i.e. the upstream image `ghcr.io/riscv/act4:4.1.0`
+  runs `scripts/act4/generate.sh`, i.e. the upstream image `ghcr.io/riscv/act4:4.1.0` (by digest)
   (Sail 0.13.1, GCC 16) under docker, podman or podman-remote (`ACT4_ENGINE`), into
   `build/act4/<key>/`, key = a hash of `generate.sh` and `scripts/act4/vux9k/`. A
   configuration change makes new ELFs; CI caches them under the same key. Where no

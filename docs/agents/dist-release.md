@@ -3,6 +3,8 @@ paths:
   - "scripts/make_dist.py"
   - "scripts/check_dist.py"
   - "scripts/release_check.py"
+  - "scripts/check_pins.py"
+  - "scripts/requirements-ci.*"
   - ".github/**"
   - "docs/*.md"
 ---
@@ -39,8 +41,9 @@ fields (`release_check.py`'s `FIELDS`, all required) and the release notes built
   built from), `check_dist.py`'s `REQUIRED` (and
   `CARD_FILES`, the v4 files' mode and load address) and docs/APP_DEVELOPMENT.md; the docs'
   Python examples are `check_dist.PY_EXAMPLE` and `PY_CARD_EXAMPLE`, verbatim.
-- MANIFEST's tool pins are parsed from `ci.yml`; `make_dist.py` fails if a pattern stops
-  matching, so update `PINS` when ci.yml changes shape.
+- MANIFEST's tool pins are parsed from `ci.yml` and the Makefile (the Hack toolchain's
+  URLs); `make_dist.py` fails if a pattern stops matching, so update `PINS` when either
+  changes shape.
 - The distribution is for applications: the card's files as they go on it (`sd/VUX9K/`:
   `STAGE2.BIN`, the demos' v4 files in `APPS/`; the first stage is in the bitstream), the
   demos' raw images for the emulator (`demos/`: applications start there with
@@ -53,3 +56,37 @@ fields (`release_check.py`'s `FIELDS`, all required) and the release notes built
   compatibility": a patch release keeps applications and SD cards working; a release that
   breaks them raises minor/major and says so in its tag message's required
   `compatibility` field.
+
+## Pinning external inputs
+
+Everything the build fetches is pinned by its content, so a re-pushed tag, a replaced release
+asset or a new PyPI upload can't change what CI runs. `scripts/check_pins.py` (in `make
+check`, tested by `sim/emu/test_check_pins.py`) refuses the forms that aren't, in the
+workflows, the Makefile and `scripts/**/*.sh`:
+- **Actions** by full commit SHA with the version as a comment, `uses: owner/repo@<40 hex> #
+  vX.Y.Z` (a branch, `dtolnay/rust-toolchain`, gets `# master <date>`). The SHA is the tag's
+  commit: `gh api repos/<o>/<r>/git/ref/tags/<tag>`, and for an annotated tag (`object.type`
+  `tag`) `gh api repos/<o>/<r>/git/tags/<sha> --jq .object.sha`. Read the release notes of
+  every major you cross for the inputs we use. They are updated by hand, before a release.
+- **Downloads** go to a file, are checked with `sha256sum -c`, then unpacked: the Makefile's
+  `fetch_archive` (sources into `vendor/`) and `fetch_checked` (`install-has`,
+  `install-msp430-gcc`), ci.yml's Zephyr SDK and its riscv toolchain (unpacked by CI, since
+  the SDK's `setup.sh` fetches it unchecked). A new sha256 comes from a fresh download,
+  compared with the upstream's published one where there is one (sdk-ng's `sha256.sum`,
+  GitHub's asset digests: `gh release view <tag> -R <o>/<r> --json assets`).
+- **Python packages** only from the hash lock `scripts/requirements-ci.txt` (`make
+  python-deps`, also `make setup`; CI's jobs and `install-hack-tools` use it), compiled from
+  `scripts/requirements-ci.in` with the command in its header. m2h (hack_tools' release
+  archive) and Zephyr's own `requirements-base.txt` (at the pinned zephyr) are in it, so
+  `pip install <URL>` and `-r` of a fetched file are gone, and so is `uv tool run` (an
+  unlocked tool: CI runs the lock's `west`).
+- **Container images** by digest (`IMAGE=…:4.1.0@sha256:…` in `scripts/act4/generate.sh`);
+  the ACT4 ELFs' key hashes generate.sh, so a new digest regenerates them.
+- **Git**: submodules and riscv-tests are commits already. Zephyr is initialized from its tag
+  and CI fails unless the tag still names the commit it pinned (`rev-parse HEAD`); its
+  modules are commits in its `west.yml`.
+- **Cargo**: `cargo install` with `--version` and `--locked`; every crate's `Cargo.lock` is
+  committed. apt packages come unpinned from Ubuntu's signed archive.
+
+ci.yml runs with `permissions: contents: read` and checks out with `persist-credentials:
+false`; release.yml asks for `contents: write` and `actions: read` only.

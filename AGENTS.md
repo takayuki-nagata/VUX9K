@@ -72,7 +72,8 @@ except the root `firmware.hex` symlink described below
 ## Checks that run on their own
 
 - `make check` (CI, and `.githooks/pre-commit` on the working tree, not just what is
-  staged): absolute paths, `scripts/check_agent_docs.py` (the paths and cited sections of
+  staged): absolute paths, `scripts/check_pins.py` (external inputs pinned by content;
+  dist-release.md, "Pinning external inputs"), `scripts/check_agent_docs.py` (the paths and cited sections of
   these guides exist), `veryl fmt --check` + `veryl check`, ruff format/check, mypy,
   `cargo fmt --check`.
 - `make check-rtl-syntax` (about a second): the generated SoC read by Yosys and compiled by

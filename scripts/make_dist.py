@@ -63,7 +63,7 @@ EXECUTABLE = {"emu/vux9k-emu", "tools/vux_tool.py"}
 BSP_ARCHIVE = "zephyr/vux9k-zephyr-bsp.tar.gz"
 BSP_PREFIX = "vux9k-zephyr-bsp"
 
-# name -> regex over ci.yml; group 1 is the value
+# name -> regex over ci.yml and the Makefile; group 1 is the value
 PINS = {
     "zephyr": r"--mr (v[0-9.]+)",
     "zephyr_sdk": r"zephyr-sdk-([0-9.]+)_linux",
@@ -87,8 +87,11 @@ def sha256(path):
 
 
 def tool_pins():
-    with open(os.path.join(REPO_ROOT, ".github", "workflows", "ci.yml")) as f:
-        ci = f.read()
+    # ci.yml and the Makefile (the Hack toolchain's downloads: install-has, install-msp430-gcc)
+    ci = ""
+    for path in (os.path.join(".github", "workflows", "ci.yml"), "Makefile"):
+        with open(os.path.join(REPO_ROOT, path)) as f:
+            ci += f.read()
     pins = {}
     for name, pattern in PINS.items():
         # Every job that pins it must pin the same value (the Rust toolchain: `test` and `linux`)

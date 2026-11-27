@@ -511,14 +511,15 @@ reference: they pin every tool version CI builds and tests with.
    cargo install veryl --version 0.21.0 --locked
    ```
 4. **Python Environment** ([uv](https://docs.astral.sh/uv/)): `make setup` creates `.venv`
-   (Python 3.13), installs the test and lint packages, and points Git at `.githooks/`
-   (the pre-commit hook runs `make check`).
-5. **Hack Toolchain** (`has`, `m2h`, msp430-gcc): `make install-hack-tools`, after
-   `make setup` (it installs `m2h` into `.venv`). It puts `has` and `msp430-gcc` in
-   `~/.local/bin`, which must be on your `PATH`.
+   (Python 3.13), installs CI's packages from the hash lock `scripts/requirements-ci.txt`
+   (the test and lint packages, `m2h`, Zephyr's `scripts/requirements-base.txt`), and
+   points Git at `.githooks/` (the pre-commit hook runs `make check`).
+5. **Hack Toolchain** (`has`, `m2h`, msp430-gcc): `make install-hack-tools` puts `has` and
+   `msp430-gcc`, each checked against the Makefile's sha256, in `~/.local/bin`, which must be
+   on your `PATH`; `m2h` comes with `make setup`.
 6. **Zephyr** (`make build-zephyr-demo` and the Zephyr tests): Zephyr v3.7.2 and Zephyr
-   SDK 0.16.8 with the `riscv64-zephyr-elf` toolchain, per Zephyr's Getting Started Guide,
-   plus Zephyr's `scripts/requirements-base.txt` in `.venv`, and the host packages CI
+   SDK 0.16.8 with the `riscv64-zephyr-elf` toolchain, per Zephyr's Getting Started Guide
+   (its Python packages come with `make setup`), and the host packages CI
    installs (`device-tree-compiler`, `ninja-build`, `gcc-riscv64-linux-gnu` on Debian/Ubuntu). The `Makefile` looks for them
    in `~/zephyrproject/zephyr` and `~/.local/zephyr-sdk-0.16.8`; set `ZEPHYR_BASE` and
    `ZEPHYR_SDK_INSTALL_DIR` for other places.
