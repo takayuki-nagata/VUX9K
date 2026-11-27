@@ -70,7 +70,7 @@ PINS = {
     "rust": r'toolchain: "([0-9.]+)"',
     "hack_tools": r"hack_tools/releases/download/(v[0-9.]+)/has-",
     "msp430_gcc": r"msp430-gcc-([0-9.]+)_linux64",
-    "oss_cad_suite": r"setup-oss-cad-suite@v\d+\s+with:\s+version: '([0-9-]+)'",
+    "oss_cad_suite": r"setup-oss-cad-suite@[0-9a-f]{40}[^\n]*\s+with:\s+version: '([0-9-]+)'",
 }
 
 
