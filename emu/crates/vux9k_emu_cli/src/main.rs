@@ -266,9 +266,13 @@ fn setup(o: &Opts) -> Result<Soc, String> {
 const CLK_HZ: f64 = 18_000_000.0;
 
 /// Longest gap between two host reads that `rx_start` keeps on the RX line. A longer one
-/// matters to no FIFO (32 bytes are 2.8 ms of the line), and an emulator slower than its
-/// `--speed` would otherwise put every read after a pause that much into the future.
+/// matters to no FIFO (32 bytes are 2.8 ms of the line).
 const MAX_HOST_GAP: Duration = Duration::from_millis(250);
+
+/// Furthest ahead of the current cycle that `rx_start` puts a read (board time, scaled by
+/// `--speed`). Spacing only applies within one drain of the reader's channel, so the lead
+/// is at most one drain's host span; this bounds that span after a long stall.
+const MAX_LEAD: Duration = Duration::from_secs(1);
 
 /// Bytes from the host side of the UART, with when the read returned them.
 enum Input {
@@ -276,21 +280,31 @@ enum Input {
     Closed,
 }
 
+/// Board cycles of `d` at `--speed` (0, unlimited, counts as 1), at most 2^40 (~17 h of
+/// board time), so that a huge `--speed` keeps the RX line's cycles far from overflow.
+fn cycles_of(d: Duration, speed: f64) -> u64 {
+    let scale = if speed > 0.0 { speed } else { 1.0 };
+    // `as` saturates (NaN -> 0)
+    ((d.as_secs_f64() * CLK_HZ * scale).round() as u64).min(1 << 40)
+}
+
 /// The cycle a host read that returned at `at` starts on the RX line, given the previous
-/// read's (`Instant`, start cycle), the current cycle `now` and `--speed` (0, unlimited,
-/// counts as 1). The host's gap between the two reads (at most `MAX_HOST_GAP`) is kept
-/// after the previous start: a run loop that was late (descheduled while the reader went
-/// on reading) places the reads that queued up meanwhile at their host spacing instead
-/// of at one cycle, which overflowed the RX FIFO (2026-11-26: a 324 ms stall, 4-6 reads
-/// of 16 B at one cycle, 2 B dropped). An emulator already past that point gets `now`.
+/// read of the same drain of the reader's channel (its `Instant` and start cycle; `None`
+/// for a drain's first read), the current cycle `now` and `--speed`. The host's gap
+/// between the two reads (at most `MAX_HOST_GAP`) is kept after the previous start: a run
+/// loop that was late (descheduled while the reader went on reading) places the reads
+/// that queued up meanwhile at their host spacing instead of at one cycle, which
+/// overflowed the RX FIFO (2026-11-26: a 324 ms stall, 4-6 reads of 16 B at one cycle,
+/// 2 B dropped). An emulator already past that point gets `now`. A drain's first read
+/// starts at `now`, and no read starts more than `MAX_LEAD` ahead of it, so an emulator
+/// slower than its `--speed` does not pile the host's gaps up into a growing lead.
 fn rx_start(prev: Option<(Instant, u64)>, at: Instant, now: u64, speed: f64) -> u64 {
     let Some((prev_at, prev_start)) = prev else {
         return now;
     };
     let gap = at.saturating_duration_since(prev_at).min(MAX_HOST_GAP);
-    let scale = if speed > 0.0 { speed } else { 1.0 };
-    let gap_cycles = (gap.as_secs_f64() * CLK_HZ * scale).round() as u64;
-    now.max(prev_start.saturating_add(gap_cycles))
+    let c = now.max(prev_start.saturating_add(cycles_of(gap, speed)));
+    c.min(now.saturating_add(cycles_of(MAX_LEAD, speed)))
 }
 
 fn spawn_reader(mut r: impl Read + Send + 'static) -> Receiver<Input> {
@@ -404,16 +418,17 @@ fn main() -> ExitCode {
         .unwrap_or(if interactive { u64::MAX } else { 100_000_000 });
     let speed = if interactive { o.speed } else { 0.0 };
     // Slices of 1 ms of board time between host I/O and pacing
-    const SLICE: u64 = 18_000;
+    const SLICE: u64 = CLK_HZ as u64 / 1000;
     let start = Instant::now();
     let mut sent = 0usize;
     let mut found = false;
     let mut stop = Stop::Budget;
     let mut host_closed = false;
-    // The last host read: when it returned, and the cycle it was put on the RX line at
-    let mut last_read: Option<(Instant, u64)> = None;
     'run: while soc.cycle < budget {
         if let Some(rx) = &input {
+            // This drain's last host read: when it returned, and the cycle it was put on
+            // the RX line at
+            let mut last_read: Option<(Instant, u64)> = None;
             loop {
                 match rx.try_recv() {
                     Ok(Input::Data(d, at)) => {
@@ -563,6 +578,30 @@ mod tests {
         assert_eq!(late_run_loop(2.0)[1], 5_000_000 + 160 * MS);
         // --speed 0 (unlimited) counts as 1
         assert_eq!(late_run_loop(0.0), late_run_loop(1.0));
+    }
+
+    #[test]
+    fn a_huge_speed_does_not_overflow() {
+        let t0 = Instant::now();
+        let now = 100;
+        let c = rx_start(Some((t0, now)), t0 + ms(80), now, f64::INFINITY);
+        assert!(c >= now && c < u64::MAX / 2);
+    }
+
+    /// A drain of many reads 12 ms apart (vuxlink's put) after a long stall: the lead
+    /// stops at `MAX_LEAD`.
+    #[test]
+    fn the_lead_is_bounded() {
+        let t0 = Instant::now();
+        let now = 1_000_000;
+        let mut prev = None;
+        let mut last = 0;
+        for i in 0..1000u64 {
+            let at = t0 + ms(12 * i);
+            last = rx_start(prev, at, now, 1.0);
+            prev = Some((at, last));
+        }
+        assert_eq!(last, now + 1000 * MS);
     }
 
     #[test]

@@ -1064,11 +1064,15 @@ each use** (package `vux9k-bbtools`, `linux_workspace/userland/bbtools/`), in
   loop puts a read on the RX line no earlier than the previous read's start plus the host's
   gap between them (`rx_start` in `vux9k_emu_cli`, the gap at most 250 ms, scaled by
   `--speed`, by 1 at `--speed 0`; normally the emulator is past that point and it starts at
-  once). Before that the run loop handed every read it found at a slice's start to the UART
+  once). The spacing holds only among the reads one drain of the reader's channel finds (a
+  drain's first read starts at once), and no read starts more than 1 s ahead, so an
+  emulator slower than its `--speed` doesn't pile the host's gaps of a long stream (vuxlink's
+  put) up into a growing lead. Before that the run loop handed every read it found at a slice's start to the UART
   at one cycle: 2026-11-26, a host load of 3-4 stalled the run loop thread ~324 ms while the
-  reader went on taking the paced paste's 16 B reads ~80 ms apart, and on resume 4-6 of them
-  went out at one cycle and 2 B dropped (the probe branch's counts; the guest was never the
-  cause). Bytes that reach the socket before the reader reads them (one read holding several
+  reader went on taking the paced paste's 16 B reads ~80 ms apart (the loaded host's sender
+  was late too, its 20 ms gaps stretched), and on resume 4-6 of them went out at one cycle
+  and 2 B dropped (counted by a throwaway probe of the UART model's drops; the guest was
+  never late to read). Bytes that reach the socket before the reader reads them (one read holding several
   host writes, also seen once with 32 B) still go back to back, as from the board's USB
   bridge when the host is late. vi's
   keys, the paste and the lines after it go by the host's clock. A kernel message can land in
