@@ -601,9 +601,11 @@ install-msp430-gcc:
 	@mkdir -p $(HOME)/.local/bin
 	@if ! which msp430-gcc >/dev/null 2>&1 && ! which msp430-elf-gcc >/dev/null 2>&1 && [ ! -x "$(LOCAL_MSP430_DIR)/bin/msp430-elf-gcc" ]; then \
 		echo "Installing MSP430 GCC toolchain to $(LOCAL_MSP430_DIR)..."; \
+		if [ -e "$(LOCAL_MSP430_DIR)" ]; then echo "$(LOCAL_MSP430_DIR) exists without bin/msp430-elf-gcc: remove it first"; exit 1; fi; \
 		$(call fetch_checked,$(MSP430_GCC_URL),$(MSP430_GCC_SHA256),$(BUILD_DIR)/downloads/msp430-gcc.tar.bz2) && \
-		rm -rf $(LOCAL_MSP430_DIR) && mkdir -p $(LOCAL_MSP430_DIR) && \
-		tar -xjf $(BUILD_DIR)/downloads/msp430-gcc.tar.bz2 -C $(LOCAL_MSP430_DIR) --strip-components=1 && \
+		rm -rf $(BUILD_DIR)/downloads/msp430-gcc && mkdir -p $(BUILD_DIR)/downloads/msp430-gcc && \
+		tar -xjf $(BUILD_DIR)/downloads/msp430-gcc.tar.bz2 -C $(BUILD_DIR)/downloads/msp430-gcc --strip-components=1 && \
+		mkdir -p $(dir $(LOCAL_MSP430_DIR)) && mv $(BUILD_DIR)/downloads/msp430-gcc $(LOCAL_MSP430_DIR) && \
 		rm -f $(BUILD_DIR)/downloads/msp430-gcc.tar.bz2; \
 	fi
 	@if [ -x "$(LOCAL_MSP430_DIR)/bin/msp430-elf-gcc" ]; then \

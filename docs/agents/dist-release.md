@@ -77,7 +77,7 @@ workflows, the Makefile and `scripts/**/*.sh`:
 - **Python packages** only from the hash lock `scripts/requirements-ci.txt` (`make
   python-deps`, also `make setup`; CI's jobs and `install-hack-tools` use it), compiled from
   `scripts/requirements-ci.in` with the command in its header. m2h (hack_tools' release
-  archive) and Zephyr's own `requirements-base.txt` (at the pinned zephyr) are in it, so
+  wheel: an sdist would fetch its build backend outside the lock) and Zephyr's own `requirements-base.txt` (at the pinned zephyr) are in it, so
   `pip install <URL>` and `-r` of a fetched file are gone, and so is `uv tool run` (an
   unlocked tool: CI runs the lock's `west`).
 - **Container images** by digest (`IMAGE=…:4.1.0@sha256:…` in `scripts/act4/generate.sh`);

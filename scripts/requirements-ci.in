@@ -11,8 +11,9 @@ cocotb-coverage==2.0
 python-constraint==1.4.0
 pyyaml==6.0.3
 pyserial==3.5
-# hack_tools' m2h (the Hack toolchain's C-to-Hack step), its release archive
-m2h @ https://github.com/takayuki-nagata/hack_tools/releases/download/v0.2.0/m2h-0.2.0.tar.gz
+# hack_tools' m2h (the Hack toolchain's C-to-Hack step), its release wheel: an sdist would fetch
+# its build backend outside the lock
+m2h @ https://github.com/takayuki-nagata/hack_tools/releases/download/v0.2.0/m2h-0.2.0-py3-none-any.whl
 # Zephyr's scripts/requirements-base.txt at the zephyr commit ci.yml pins (v3.7.2)
 pyelftools>=0.29
 PyYAML>=6.0

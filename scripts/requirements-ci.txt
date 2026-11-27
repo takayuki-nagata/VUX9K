@@ -449,8 +449,8 @@ librt==0.17.0 ; platform_python_implementation != 'PyPy' \
     --hash=sha256:fc93f5a5ce10be674b0707dec0e33fc5f0beb14a5077d103179f3518fcb48a9a \
     --hash=sha256:fd18d1f708f78577556a7d76505048b9e3ad6ff61b8d9c91616a5a3f1e6c770b
     # via mypy
-m2h @ https://github.com/takayuki-nagata/hack_tools/releases/download/v0.2.0/m2h-0.2.0.tar.gz \
-    --hash=sha256:74fa49a0290c4fcb8626b2dd7f222bb0602131d92bc55aa416fb7c339bebf0a0
+m2h @ https://github.com/takayuki-nagata/hack_tools/releases/download/v0.2.0/m2h-0.2.0-py3-none-any.whl \
+    --hash=sha256:355fd5ca8ba814f75c4a3391fc74e96be279c8f890004b6187c4fe32230939ed
     # via -r scripts/requirements-ci.in
 mypy==2.4.0 \
     --hash=sha256:058165f564ccf559c68c70fec2091fca5891110480210c22594635e3f6683437 \

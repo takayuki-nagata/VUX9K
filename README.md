@@ -495,7 +495,8 @@ those after it has been tested on the board ([`docs/RELEASING.md`](docs/RELEASIN
 
 ### Prerequisites
 The install steps of [`.github/workflows/ci.yml`](.github/workflows/ci.yml) are the
-reference: they pin every tool version CI builds and tests with.
+reference: they pin every tool version CI builds and tests with (the Hack toolchain's
+downloads in the Makefile, the Python packages in the hash lock `scripts/requirements-ci.txt`).
 
 1. **Rust Toolchain**: [rustup](https://rustup.rs/); `firmware/rust-toolchain.toml` pins
    the firmware's toolchain with the `riscv32im-unknown-none-elf` target and `llvm-tools`

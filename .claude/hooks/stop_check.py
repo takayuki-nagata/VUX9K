@@ -111,6 +111,7 @@ def plan(paths: list[str]) -> tuple[list[tuple[str, list[str], Path]], list[tupl
             checks.append((f"cargo check ({crate})", cmd, ROOT / "linux_workspace/userland" / crate))
     if paths:
         checks.append(("check_no_absolute_paths", ["python3", "scripts/check_no_absolute_paths.py"], ROOT))
+        checks.append(("check_pins", ["python3", "scripts/check_pins.py"], ROOT))
     return fmt, checks
 
 

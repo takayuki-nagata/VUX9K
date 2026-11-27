@@ -37,6 +37,9 @@ def test_pinned_actions_pass(line):
         ("        uses: dtolnay/rust-toolchain@master", "full commit SHA"),
         (f"        uses: actions/checkout@{SHA[:12]} # v7", "full commit SHA"),
         (f"        uses: actions/checkout@{SHA}", "version as a comment"),
+        (f"        uses: actions/checkout@{SHA} # pinned", "version as a comment"),
+        ("    container: ubuntu:22.04", "digest"),
+        ("      image: ghcr.io/o/i:1", "digest"),
     ],
 )
 def test_unpinned_actions_fail(line, what):
@@ -48,7 +51,7 @@ def test_checked_downloads_pass():
     makefile = (
         '\tcurl -fsSL -o $(F).part $(URL) && \\\n\t\techo "$(SHA)  $(F).part" | sha256sum -c - && mv $(F).part $(F)\n'
     )
-    workflow = 'wget -q "$A" "$B"\necho "x  $A" | sha256sum -c -\n'
+    workflow = 'wget -q "$R/$A" "$R/$B"\necho "x  $A" | sha256sum -c -\necho "y  $B" | sha256sum -c -\n'
     assert findings(makefile) == []
     assert findings(workflow) == []
 
@@ -61,7 +64,14 @@ def test_checked_downloads_pass():
         ("curl -fsSL https://x | sh -s -- -y\n", "piped"),
         ("wget -q https://x/sdk.tar.xz\ntar -xf sdk.tar.xz\n", "sha256sum -c"),
         ("IMAGE=ghcr.io/riscv/act4:4.1.0\n", "digest"),
-        ("uv pip install --python p https://x/m2h-0.2.0.tar.gz\n", "URL"),
+        ("uv pip install --python p https://x/m2h-0.2.0.tar.gz\n", "hash lock"),
+        ("uv pip install foo\n", "hash lock"),
+        ("pip install -r $HOME/zephyrproject/zephyr/scripts/requirements-base.txt\n", "hash lock"),
+        ("pip install git+ssh://git@x/y.git\n", "hash lock"),
+        ("uv pip install --require-hashes -r other.txt\n", "hash lock"),
+        # one check, of the other file
+        ('wget -q "$R/$A" "$R/$B"\necho "x  $A" | sha256sum -c -\n', "$B"),
+        ("curl -fsSL -o f.part $(URL)\necho 'x  g.part' | sha256sum -c -\n", "f.part"),
         ("uv tool run west init\n", "unlocked"),
         ("cargo install veryl --version 0.21.0\n", "--locked"),
         ("cargo install veryl --locked\n", "--locked"),
@@ -74,6 +84,8 @@ def test_unpinned_inputs_fail(text, what):
 
 def test_pinned_image_and_installs_pass():
     assert findings(f"IMAGE=ghcr.io/riscv/act4:4.1.0@sha256:{'0' * 64}\n") == []
+    assert findings(f"    container: ghcr.io/o/i@sha256:{'0' * 64}", workflow=True) == []
+    assert findings(f"      - uses: dtolnay/rust-toolchain@{SHA} # master 2026-11-15", workflow=True) == []
     assert findings("uv pip install --require-hashes -r scripts/requirements-ci.txt\n") == []
     assert findings("cargo install veryl --version 0.21.0 --locked\n") == []
 

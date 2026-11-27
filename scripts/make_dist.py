@@ -97,7 +97,9 @@ def tool_pins():
         # Every job that pins it must pin the same value (the Rust toolchain: `test` and `linux`)
         found = set(re.findall(pattern, ci))
         if len(found) != 1:
-            sys.exit(f"make_dist: the {name} pin in ci.yml ({pattern}): {sorted(found) or 'not found'}")
+            sys.exit(
+                f"make_dist: the {name} pin in ci.yml and the Makefile ({pattern}): {sorted(found) or 'not found'}"
+            )
         pins[name] = found.pop()
     return pins
 
