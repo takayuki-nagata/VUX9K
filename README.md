@@ -6,17 +6,176 @@
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue)](#license)
 <br>
 [![HDL: Veryl](https://img.shields.io/badge/HDL-Veryl-orange)](https://github.com/veryl-lang/veryl)
-[![ISA: RISC-V RV32IM](https://img.shields.io/badge/ISA-RISC--V%20RV32IM-283272?logo=riscv)](https://riscv.org/)
+[![ISA: RISC-V RV32IMA](https://img.shields.io/badge/ISA-RISC--V%20RV32IMA-283272?logo=riscv)](https://riscv.org/)
 [![ISA: Nand2Tetris Hack](https://img.shields.io/badge/ISA-Nand2Tetris%20Hack-555555)](https://www.nand2tetris.org/)
 [![board: Tang Nano 9K](https://img.shields.io/badge/board-Tang%20Nano%209K%20%28GW1NR--9%29-blue)](https://wiki.sipeed.com/hardware/en/tang/Tang-Nano-9K/Nano-9K.html)
+[![OS: Linux (noMMU)](https://img.shields.io/badge/OS-Linux%20%28noMMU%29-fcc624?logo=linux&logoColor=black)](#linux-on-the-board)
 [![RTOS: Zephyr](https://img.shields.io/badge/RTOS-Zephyr-7929d2?logo=zephyrproject)](https://www.zephyrproject.org/)
 [![firmware: Rust](https://img.shields.io/badge/firmware-Rust-b7410e?logo=rust)](https://www.rust-lang.org/)
 
-**VUX9K** (Veryl Unified eXecution on Tang Nano 9K) is an open-source **Dual-ISA (RISC-V RV32IM & Nand2Tetris Hack 16-bit) System-on-Chip (SoC)** written 100% in **[Veryl](https://github.com/veryl-lang/veryl)** targeting the **Sipeed Tang Nano 9K** FPGA board (Gowin GW1NR-9).
+**VUX9K** (Veryl Unified eXecution on Tang Nano 9K) is an open-source **Dual-ISA (RISC-V RV32IMA & Nand2Tetris Hack 16-bit) System-on-Chip (SoC)** written 100% in **[Veryl](https://github.com/veryl-lang/veryl)** targeting the **Sipeed Tang Nano 9K** FPGA board (Gowin GW1NR-9). On it runs **[VUX9K Linux](#linux-on-the-board)**, a noMMU Linux 7.3 distribution of its own that makes the board a small standalone computer: a user with its home on the microSD card, vi and the UNIX text tools, MicroPython, the LEDs as a system monitor, a check of a card that lost power, and files to and from the host over the serial port.
 
-The SoC features a multi-cycle Unified CPU core capable of seamlessly executing both standard **32-bit RISC-V RV32IM** instructions and **16-bit Nand2Tetris Hack** machine code, integrated with a hardware MicroSD SPI master (3 MHz after card init), full-duplex UART with LiteX liteuart's registers and its receive and transmit interrupts, a CLINT-compatible 64-bit timer with the software interrupt, GPIO, 8 MB of PSRAM, and a **two-stage boot**: a bare-metal Rust first stage in the bitstream loads the second stage, `\VUX9K\STAGE2.BIN`, from the MicroSD card's FAT32 partition into the PSRAM.
+The SoC features a multi-cycle Unified CPU core capable of seamlessly executing both standard **32-bit RISC-V RV32IMA** instructions (machine and user modes) and **16-bit Nand2Tetris Hack** machine code, integrated with a hardware MicroSD SPI master (3 MHz after card init), full-duplex UART with LiteX liteuart's registers and its receive and transmit interrupts, a CLINT-compatible 64-bit timer with the software interrupt, GPIO, 8 MB of PSRAM, and a **two-stage boot**: a bare-metal Rust first stage in the bitstream loads the second stage, `\VUX9K\STAGE2.BIN`, from the MicroSD card's FAT32 partition into the PSRAM.
 
-Around it: **Zephyr RTOS** board support for the real board (C or Rust applications; the UART on Zephyr's own interrupt-driven liteuart driver), a **cycle-accurate Rust emulator** checked instruction by instruction, cycle counts included, against the RTL, and [releases](https://github.com/takayuki-nagata/VUX9K/releases) with everything needed to write applications without building the SoC ([`docs/APP_DEVELOPMENT.md`](docs/APP_DEVELOPMENT.md)).
+Around it: the Linux kernel and its card's programs in every release, **Zephyr RTOS** board support for the real board (C or Rust applications; the UART on Zephyr's own interrupt-driven liteuart driver), a **cycle-accurate Rust emulator** checked instruction by instruction, cycle counts included, against the RTL, and [releases](https://github.com/takayuki-nagata/VUX9K/releases) with everything needed to write applications without building the SoC ([`docs/APP_DEVELOPMENT.md`](docs/APP_DEVELOPMENT.md)).
+
+---
+
+## Linux on the board
+
+The board runs **VUX9K Linux**, a small distribution of its own on a noMMU Linux 7.3: upstream's
+kernel with eight small patches of this tree and a userland built with buildroot 2026.08.1
+(`linux_workspace/`). It makes the Tang Nano 9K a standalone computer, used over its serial port
+from a terminal (`vux_tool.py monitor`). The second stage boots it from the card (`linux` at
+`s2> `), and the kernel then has all 8 MB of the PSRAM. The shell's start (the version is the
+build's `git describe`, here a commit's: CI builds a release's kernel before its tag):
+
+```
+VUX9K Linux b246769 (noMMU RV32IMA, 8 MB)
+The card is /mnt/sd, its programs in /mnt/sd/VUX9K/LINUX/BIN (vi, grep, awk, tar, ...)
+Try: vuxhelp, python, ledctl, meminfo, root, reboot
+dev@vux9k:~$
+```
+
+- **A user and a home on the card**: the shell logs in by itself as `dev`, in `/mnt/sd/home/dev`,
+  which Linux creates at the first boot; `root` runs a command as root. `reboot`, `halt` and
+  `poweroff` work as they should. The clock and the time zone are kept on the card across boots.
+- **Tools on the card**: vi and less, grep, sed, awk, sort, find, diff, tar and more, as small
+  busyboxes in `\VUX9K\LINUX\BIN\` (the shell's busybox is in the kernel's initramfs).
+- **MicroPython** 1.29.0 (the unix port) with its REPL, run as `python`, and the bc calculator in
+  Python (bc_clone_py).
+- **The LEDs**: the kernel's heartbeat, a system monitor in Rust showing the CPU, the memory or
+  the load as a bar (button S2 switches between them), and the card's accesses.
+- **The card checked**: one that was not cleanly unmounted (a power cut) is checked at the next
+  boot, and lost clusters are freed.
+- **Files from the host**: `vux_tool.py linux-put`, `linux-get` and `linux-put-tree` copy files
+  through the console while the shell runs.
+
+### Try it
+
+With a [release](https://github.com/takayuki-nagata/VUX9K/releases)'s
+`vux9k-<tag>-linux-x86_64.tar.gz` (the bitstream, the second stage, `vux_tool.py`) and
+`vux9k-<tag>-kernel.tar.gz` (the kernel and the card's programs), a board with a FAT32 microSD
+card in it, openFPGALoader and Python 3 with pyserial:
+
+```sh
+tar -xzf vux9k-<tag>-linux-x86_64.tar.gz && tar -xzf vux9k-<tag>-kernel.tar.gz
+openFPGALoader -b tangnano9k -f vux9k-<tag>/bitstream/pack.fs     # the bitstream into the flash
+python3 vux9k-<tag>/tools/vux_tool.py install-stage2 vux9k-<tag>/sd/VUX9K/STAGE2.BIN
+python3 vux9k-<tag>/tools/vux_tool.py put-tree vux9k-<tag>-kernel/VUX9K VUX9K   # ~9 min the first time (the Image ~6.5 min)
+python3 vux9k-<tag>/tools/vux_tool.py linux      # the second stage's linux
+python3 vux9k-<tag>/tools/vux_tool.py monitor    # the console: Ctrl+] q leaves it
+python3 vux9k-<tag>/tools/vux_tool.py linux-time # at the prompt: the host's clock and zone
+```
+
+`put-tree` skips the files the card already has the same, so a new kernel later puts only what
+changed. The second stage reads the kernel in 14.3 s, and the kernel reaches the prompt 14.4 s
+later (29.4 s from the bitstream's load; the first boot of a card also creates the home and
+extracts MicroPython's modules). After a `reboot` at the shell, or Button S1 (the board's
+reset), the stages boot again, and `linux` at `s2> ` (or `vux_tool.py linux`) starts the kernel
+once more. From the source, `make linux-dist` builds the same tree into `build/linux-dist/`
+(`VUX9K/LINUX/`: the card's table below), and the same `put-tree build/linux-dist/VUX9K VUX9K`
+puts it on the card. If ModemManager runs on the host, install `tools/70-vux9k-board.rules`
+first (docs/APP_DEVELOPMENT.md, section 1).
+
+### The user and the shell
+
+The shell runs as the user `dev` (uid 1000; no login, no password), in its home on the card,
+`/mnt/sd/home/dev`, which Linux creates at the first boot from a card without it (with a
+`.profile`, read at each start of the shell, and a sample `hello.sh`); the prompt is
+`dev@vux9k:~$ `. Every file on the card is `dev`'s. Root is `root COMMAND` (a command as root,
+e.g. `root umount /mnt/sd` after a `cd /`) or `root` alone (a root shell, prompt
+`root@vux9k:~# `, `exit` back); `reboot`, `halt` and `poweroff` work as `dev`. `dev` is root in effect: `root`
+asks for no password, and `root COMMAND` keeps `dev`'s environment and PATH, which includes the
+card's writable `VUX9K/LINUX/BIN`. The split guards against mistakes (a stray write to a device
+or the initramfs), not against an attacker.
+
+The login shell has `HOME=/mnt/sd/home/dev`, `EDITOR=vi` and `TERM=vt100`; vi writes LF lines.
+The shell keeps a history (up and down arrows, the last 32 lines, saved in `~/.hush_history`),
+and `vuxhelp` prints a page on all this (`help` lists the shell's builtins). `/tmp` and `/run`
+are RAM.
+
+`reboot` at its shell stops every process, unmounts the card and soft-resets the SoC
+(upstream's `syscon-reboot` on GPIO `0xC`): the first stage boots the second stage from the
+card, and `linux` there boots the kernel again. `halt` and `poweroff` stop the CPU after the
+same unmount; Button S1 (the board's reset) then starts the boot again.
+
+### The card
+
+The kernel drives the SD card itself (upstream `mmc_spi` on this tree's driver for the SPI
+master, polled) and mounts its FAT32 partition on `/mnt/sd`, read and write; the stages read
+what it writes. A card that was not cleanly unmounted (a power cut or a bitstream load while
+Linux had it mounted: FAT32's dirty bit) is checked before that mount by the card's `fatcheck`,
+which frees lost clusters and clears the bit when that is all it finds; anything else it
+reports (`init: card check: problems, run fsck.fat on a PC`) and leaves the card as it is, and
+Linux boots on. The card is mounted with `utf8`: long names a PC wrote in other scripts read as
+UTF-8.
+
+### The LEDs and the system monitor
+
+The board's six LEDs are the kernel's LED class: `/sys/class/leds/led0` (the kernel's
+`heartbeat` trigger, faster under load), `led1`-`led4`, the bar of `sysmon`, a system monitor
+(Rust) that init starts at boot, and `led5` (`mmc0`: the card's accesses). The bar shows the
+CPU's use in quarters, and with the button S2 the memory in use and then the 1-minute load
+(`sysmon -m cpu|mem|load -i MS -v`; init's runs as root: `ledctl off` stops it and frees its
+LEDs). Any LED takes another trigger (`echo timer > /sys/class/leds/led0/trigger`, `none`) or a
+value (`echo 1 > .../brightness`).
+
+### The tools and MicroPython
+
+The text tools are small busyboxes in `\VUX9K\LINUX\BIN\` on the card, run by their applets'
+names: `vi` and `less`, `grep`/`egrep`, `sed`, `sort`/`uniq`/`cut`/`tr`/`tail`, `awk`,
+`expr`/`dc`, `find`/`xargs`/`diff`/`cmp`/`stty`, `date`, `tar`. A tool's first run reads it from the
+card (seconds), later ones come from the page cache. Beside them are sample shell scripts,
+among them `meminfo` (the free memory and its largest blocks) and `ledctl` (the LEDs' triggers,
+`ledctl led0 timer`, and sysmon's mode, `ledctl cpu|mem|load|off`), and `python`, which runs
+MicroPython (`MPY`), dropping the kernel's caches first when it sees no free 512 kB block of
+RAM for it; if the kernel still finds none, the console shows its allocation failure and `MPY`
+dies with SIGSEGV: reboot (run it as a command of its own: in a subshell `( ... )` or a
+pipeline `... | python` the extra shells take that memory).
+
+### The clock
+
+The SoC has no real-time clock: Linux's clock starts at 1970 until `vux_tool.py linux-time`
+sets it from the host (`settime EPOCH [OFFSET-MINUTES [ZONE-NAME]]` at the shell does the
+same). The card keeps it in `\VUX9K\LINUX\CLOCK`: Linux saves the clock there at `reboot`,
+`halt` and `poweroff` and sets it from there at boot, adding the time since the save across a
+`reboot` (the SoC's timer keeps counting through the soft reset); after a power cut or a
+bitstream load it starts at the time last saved. The offset east of UTC that `settime` keeps is
+the shell's `TZ` and the card's FAT time stamps' zone (vfat's `time_offset`), so a PC shows the
+files' times right; the host's abbreviation (JST) is the zone's name `date` shows, or the
+offset (`+0530`) when the host has none of 3 to 6 letters. Linux takes both from the next boot.
+
+### Typing and moving files
+
+Type at the shell with `vux_tool.py monitor` ("Host Tooling" below): its pacing keeps a paste from overrunning
+the UART's RX FIFO and leaves vi's arrow keys whole; without it (`--paste-gap-ms 0`, or a
+terminal program sending at full speed) a paste of more than a few lines loses bytes.
+
+`vux_tool.py linux-put` and `linux-get` (or the monitor's Ctrl+] p and g) move a file between
+the host and the board while the shell runs: they type `vuxlink recv PATH` or `vuxlink send
+PATH` at its prompt, which holds the console for the transfer. `vux_tool.py linux-put-tree SRC
+DEST` puts a directory's files into the board's (made with `mkdir -p`; those the same there, by
+vuxlink's list and sum, skipped). These are for small files: paced to at most ~1.3 KB/s to the
+board (a 4 KB `linux-put` took 5.8 s on the board, 707 B/s, and a `linux-get` 1.6 s, ~2.5 KB/s),
+while the kernel and MicroPython go with the second stage's `put` (`put-tree` above, ~9 KB/s).
+
+### The kernel and its memory
+
+The kernel is upstream's 7.3 with upstream's drivers where one fits (`liteuart` for the UART,
+`mmc_spi` for the card, `gpio-mmio` and `gpio-leds`, `syscon-reboot`) and this tree's patches
+(`linux_workspace/kernel/patches/`): the SD card's SPI controller (polled), smaller queues and
+pools for the card and the block layer, mmc_spi's search for a block's token 16 bytes at a time,
+no readahead of a directory's cluster in vfat (each one cost a card read per sector), the UART's
+interrupt (the SoC's MEIP as an interrupt controller), and two to the noMMU memory: an exec's
+copy allocated movable, and the page cache dropped once for an exec that finds no block. noMMU
+copies a whole program into one contiguous block of RAM at each exec, so what can run is set by
+the **largest free block**, not by the free total: after the boot MemFree is 3,240 kB (MemTotal
+5,136 kB: the kernel's Image and what it reserves take the rest of the 8 MB), with free blocks
+of 256 KB (order 6) and up `6:1 7:3 8:1` (one of order 6, three of 7, one of 8); busybox's exec
+takes a 256 KB block, MicroPython's a 512 KB one. The kernel's Image is ~3.6 MB, its initramfs
+(init, busybox, the system monitor) inside it. [`docs/agents/linux.md`](docs/agents/linux.md)
+has the details: the memory budget, the patches, what was measured and why.
 
 ---
 
@@ -92,6 +251,8 @@ The RTL modules in this repository were originally authored in VHDL-2008 and hav
 - **MicroPython (`make build-micropython`)**: [MicroPython](https://micropython.org)'s Zephyr port, from its release tarball (fetched into `vendor/`, not part of this repository)
   - Its REPL on the board's UART, run from the PSRAM like bc (`\VUX9K\APPS\MPY.BIN`, ~351 KB): about 20 ms from its start to the first `>>> ` (0.32M cycles on the emulator, which the RTL matches cycle for cycle); Ctrl-C stops a running program. The port's full configuration less networking and sensors: arbitrary-precision integers, `time`, f-strings, a 256 KB heap.
   - [bc_clone_py](https://github.com/takayuki-nagata/bc_clone_py), the bc calculator in pure Python, frozen into the image (fetched like MicroPython, at a pinned commit): `import bc_clone; bc_clone.repl(mathlib=True)` (`quit` returns to `>>> `), `import bc_selftest; bc_selftest.run()` (16 cases, ~11 s on the board). A bc line takes about 0.2-0.5 s (4-9M cycles on the emulator; `4*a(1)` at scale 20 took 0.5 s on the board).
+- **VUX9K Linux (`linux_workspace/`)**: [Linux](https://kernel.org) 7.3 and [buildroot](https://buildroot.org) 2026.08.1 from their release tarballs (fetched into `vendor/`, sha256-pinned)
+  - The kernel as upstream's noMMU riscv32 with upstream's drivers (liteuart, mmc_spi, gpio-mmio, gpio-leds, syscon-reboot), a configuration fragment, a device tree and eight small patches; buildroot's uClibc-ng toolchain and [BusyBox](https://busybox.net) (the shell and, on the card, the text tools and vi), with this tree's own init, system monitor, card check and file link (C and Rust), and MicroPython's unix port with bc_clone_py's modules.
 - **Hack Toolchain & C Firmware (`hack_demo`)**: Powered by [`takayuki-nagata/hack_tools`](https://github.com/takayuki-nagata/hack_tools) (`has` assembler & `m2h` transpiler)
   - 16-bit C and Hack assembly firmware testing recursive arithmetic, Fibonacci, array manipulations, and MMIO UART output.
 
@@ -186,17 +347,19 @@ card.
 
 **The card**: FAT32 in the first partition of an MBR (type `0x0B` or `0x0C`; an SDXC card
 formatted exFAT, or an SDSC card formatted FAT16, must be reformatted as FAT32; a GPT card or
-one formatted without a partition table is refused). What VUX9K uses is in the directory `VUX9K` in its root:
+one formatted without a partition table is refused). What VUX9K uses is in the directory `VUX9K` in its root, and Linux's user's home in `home`:
 
 | Path | What |
 |:---|:---|
 | `\VUX9K\STAGE2.BIN` | The second stage the first stage boots (a release ships it as `sd/VUX9K/STAGE2.BIN`; a PC can copy it there, or `vux_tool.py install-stage2` installs it and makes `\VUX9K\` if it is missing) |
 | `\VUX9K\STAGE2.OLD` | The previous one, booted when `STAGE2.BIN` is missing, broken or too old |
 | `\VUX9K\APPS\` | Applications as VUX9 v4 files, started by the second stage's `run` (a release ships the demos as `sd/VUX9K/APPS/`) |
-| `\VUX9K\LINUX\Image`, `\VUX9K\LINUX\vux9k.dtb` | A noMMU Linux kernel and its device tree as `make linux` builds them (`build/linux/arch/riscv/boot/Image`, `build/linux/vux9k.dtb`), copied unchanged; the second stage's `linux` boots them (a release ships neither) |
+| `\VUX9K\LINUX\Image`, `\VUX9K\LINUX\vux9k.dtb` | A noMMU Linux kernel and its device tree as `make linux` builds them (`build/linux/arch/riscv/boot/Image`, `build/linux/vux9k.dtb`), copied unchanged; the second stage's `linux` boots them (a release ships them, with `BIN\` and `PYLIB.*` below, in `vux9k-<tag>-kernel.tar.gz`, whose `VUX9K/` `vux_tool.py put-tree` puts on the card: "Linux on the board") |
 | `\VUX9K\LINUX\BIN\` | Programs for that Linux (`make linux-dist`'s `VUX9K/LINUX/BIN/`, e.g. `memprobe`, the text tools, MicroPython's `MPY`, `fatcheck`, the card's check that Linux runs at boot when the card was not cleanly unmounted): the kernel mounts the card's partition on `/mnt/sd` and has this directory on the shell's `PATH` |
 | `\VUX9K\LINUX\BIN\python` | MicroPython's launcher for that Linux (a shell script): `python` (the REPL), `python FILE ARGS` or `python -c CODE` runs `MPY` with those arguments, dropping the kernel's caches first when it sees no free 512 kB block of RAM for it; if the kernel still finds none, the console shows its allocation failure and `MPY` dies with SIGSEGV: reboot. `PYTHON_DEBUG=1 python ...` shows what it saw and whether it dropped |
 | `\VUX9K\LINUX\PYLIB.TAR`, `\VUX9K\LINUX\PYLIB.VER` | MicroPython's modules for that Linux as one tar archive and its version (`make linux-dist`'s; the modules' names are longer than 8.3); Linux extracts it into `\VUX9K\LINUX\PYLIB\` at the first boot after `PYLIB.VER` changed, where `MPY` imports them from |
+| `\VUX9K\LINUX\CLOCK` | Linux's clock and time zone, which it saves at `reboot`, `halt` and `poweroff` and sets at boot (written by `vux_tool.py linux-time` first: "The clock" above) |
+| `\home\dev\` | The Linux user's home (`/mnt/sd/home/dev`), which Linux creates at the first boot from a card without it, with a `.profile` and a sample `hello.sh` ("The user and the shell" above) |
 
 The second stage reads FAT32 only, with 8.3 and long names (long names are read only, and
 shown in ASCII with `?` for other characters); the files and directories it makes get 8.3
@@ -369,61 +532,9 @@ error is one `[ERR] ...` line, and the prompt follows. Then it reads the device 
 until the UART has sent it, clears `mie` and `mstatus.MIE`, and jumps to `0x8000_0000` in
 M-mode with `a0` = 0 (the hart), `a1` = `0x807F_0000` (the device tree), `a2` = 0, as the
 emulator's `--linux` starts a kernel. The UART's `EV_ENABLE` stays 0, as neither stage
-writes it: the kernel's liteuart driver enables its interrupt. The kernel then has all of the PSRAM, the
-stages' memory included. `reboot` at its shell stops every process, unmounts the card and
-soft-resets the SoC (upstream's `syscon-reboot` on GPIO `0xC`): the first stage boots the
-second stage from the card, and `linux` there boots the kernel again. `halt` and `poweroff`
-stop the CPU after the same unmount; Button S1 (the board's reset) then starts the boot again.
-On the board (`make test-hw-linux`, 2026-11-14) the 3.7 MB Image loads in ~15 s and the
-kernel reaches busybox's shell ~13 s later: ~29 s from the bitstream's load. The shell runs as
-the user `dev` (uid 1000; no login, no password), in its home on the card, `/mnt/sd/home/dev`,
-which Linux creates at the first boot from a card without it (with a `.profile`, read at each
-start of the shell, and a sample `hello.sh`); the prompt is `dev@vux9k:~$ `. Every file on the
-card is `dev`'s. Root is `root COMMAND` (a command as root, e.g. `root umount /mnt/sd` after a
-`cd /`) or `root` alone (a root shell, prompt `root@vux9k:~# `, `exit` back); `reboot`,
-`halt` and `poweroff` work as `dev`. `dev` is root in effect: `root` asks for no password, and
-`root COMMAND` keeps `dev`'s environment and PATH, which includes the card's writable
-`VUX9K/LINUX/BIN`. The split guards against mistakes (a stray write to a device or the
-initramfs), not against an attacker. The kernel drives
-the SD card itself (upstream `mmc_spi` on this tree's driver for the SPI master, polled) and
-mounts its FAT32 partition on `/mnt/sd`, read and write; the stages read what it writes.
-A card that was not cleanly unmounted (a power cut or a bitstream load while Linux had it
-mounted: FAT32's dirty bit) is checked before that mount by the card's `fatcheck`, which frees
-lost clusters and clears the bit when that is all it finds; anything else it reports (`init:
-card check: problems, run fsck.fat on a PC`) and leaves the card as it is, and Linux boots on.
-The board's six LEDs are the kernel's LED class: `/sys/class/leds/led0` (the kernel's
-`heartbeat` trigger, faster under load), `led1`-`led4`, the bar of `sysmon`, a system monitor
-(Rust) that init starts at boot, and `led5` (`mmc0`: the card's accesses). The bar shows the CPU's
-use in quarters, and with the button S2 the memory in use and then the 1-minute load
-(`sysmon -m cpu|mem|load -i MS -v`; init's runs as root: `ledctl off` stops it and frees its LEDs). Any LED takes another trigger
-(`echo timer > /sys/class/leds/led0/trigger`, `none`) or a value (`echo 1 > .../brightness`).
-The text tools are small busyboxes in `\VUX9K\LINUX\BIN\` on the card, run by their applets'
-names: `vi` and `less`, `grep`/`egrep`, `sed`, `sort`/`uniq`/`cut`/`tr`/`tail`, `awk`, `expr`/`dc`,
-`find`/`xargs`/`diff`/`cmp`/`stty`, `date`. A tool's first run reads it from the card (seconds), later
-ones come from the page cache. Beside them are sample shell scripts, among them `meminfo` (the
-free memory and its largest blocks) and `ledctl` (the LEDs' triggers, `ledctl led0 timer`, and
-sysmon's mode, `ledctl cpu|mem|load|off`), and `python`, which runs MicroPython (`MPY`),
-dropping the kernel's caches first when it sees no free 512 kB block of RAM for it; if the
-kernel still finds none, the console shows its allocation failure and `MPY` dies with SIGSEGV:
-reboot (run it as a command of its own: in a subshell `( ... )` or a pipeline `... | python`
-the extra shells take that memory). The login shell has `HOME=/mnt/sd/home/dev`, `EDITOR=vi`
-and `TERM=vt100`; vi writes LF lines. Type at the shell with `vux_tool.py monitor` (above): its
-pacing keeps a paste from overrunning the UART's RX FIFO and leaves vi's arrow keys whole;
-without it (`--paste-gap-ms 0`, or a terminal program sending at full speed) a paste of more
-than a few lines loses bytes. The shell keeps a history (up and down arrows, the last 32 lines,
-saved in `~/.hush_history`), and `vuxhelp` prints a page on all this (`help` lists the shell's builtins). `/tmp` and `/run` are RAM.
-The SoC has no real-time clock: Linux's clock starts at 1970 until `vux_tool.py linux-time`
-sets it from the host (`settime EPOCH [OFFSET-MINUTES [ZONE-NAME]]` at the shell does the same). The card
-keeps it in `\VUX9K\LINUX\CLOCK`: Linux saves the clock there at `reboot`, `halt` and
-`poweroff` and sets it from there at boot, adding the time since the save across a `reboot`
-(the SoC's timer keeps counting through the soft reset); after a power cut or a bitstream load
-it starts at the time last saved. The offset east of UTC that `settime` keeps is the shell's
-`TZ` and the card's FAT time stamps' zone (vfat's `time_offset`), so a PC shows the files'
-times right; the host's abbreviation (JST) is the zone's name `date` shows, or the offset
-(`+0530`) when the host has none of 3 to 6 letters. Linux takes both from the next boot. The card is mounted with `utf8`: long names a PC wrote in other scripts read as
-UTF-8. `vux_tool.py linux-put` and `linux-get` (or the monitor's Ctrl+] p and g) move a file
-between the host and the board while the shell runs: they type `vuxlink recv PATH` or
-`vuxlink send PATH` at its prompt, which holds the console for the transfer.
+writes it: the kernel's liteuart driver enables its interrupt. The kernel then has all of the
+PSRAM, the stages' memory included. What it runs, and its `reboot` back through the stages, are
+in [Linux on the board](#linux-on-the-board) above.
 
 ---
 
@@ -486,10 +597,12 @@ downloaded by `make micropython-src`). `make build-zephyr-irq-echo` builds
 To write applications for the board without building the SoC, use a
 [release](https://github.com/takayuki-nagata/VUX9K/releases): the bitstream, the second
 stage for the card, the demos, `vux_tool.py`, the Zephyr board support package and the
-emulator, with [`docs/APP_DEVELOPMENT.md`](docs/APP_DEVELOPMENT.md) as the guide. `make
-dist` builds the same tree into `build/dist/` (`make check-dist` runs its demos on its
-own emulator); CI uploads it for every push to `main`, and a release publishes one of
-those after it has been tested on the board ([`docs/RELEASING.md`](docs/RELEASING.md)).
+emulator, with [`docs/APP_DEVELOPMENT.md`](docs/APP_DEVELOPMENT.md) as the guide; beside them
+the Linux kernel and the card's programs for it (`vux9k-<tag>-kernel.tar.gz`, "Linux on the
+board"). `make dist` builds the same tree into `build/dist/` (`make check-dist` runs its demos
+on its own emulator), and `make linux-dist` the kernel's into `build/linux-dist/`; CI uploads
+both for every push to `main`, and a release publishes them after they have been tested on the
+board ([`docs/RELEASING.md`](docs/RELEASING.md)).
 
 ## Quickstart & Build Guide
 
@@ -632,6 +745,8 @@ Short tests run on Icarus, long SoC/GLS runs on Verilator (`SIM_UNIT` / `SIM_SOC
 | **Real Hardware** | `make test-hw` | ~10 min | The two-stage boot, the second stage's file commands and the demos it starts, on the Tang Nano 9K with a FAT32 card via `scripts/test_hardware.py` (16 tests; bc's put, load and start take most of the time) |
 | **Real Hardware, Release Tree** | `make test-hw-dist DIST=<dir>` | ~10 min | The same 16 tests with a `make dist` tree's bitstream, second stage and demos, nothing rebuilt: how a release candidate is tested ([`docs/RELEASING.md`](docs/RELEASING.md)) |
 | **Board UART Interrupts** | `make test-hw-irq-echo` | ~20 sec | The interrupt-driven UART echo on the board (`scripts/hw_irq_echo.py`): put on the card as `\VUX9K\APPS\IRQECHO.BIN` and started by the running second stage's `run`, five 256-byte lines sent in paced 16-byte chunks (`--chunk 0` sends them back to back), then the bitstream loaded into SRAM again from `build/synth/pack.fs`; `make test-hw-irq-echo-dist DIST=<dir>` takes both from a `make dist` tree |
+| **Linux on the Emulator** | `make linux-dist test-linux-emu` | ~30-60 min (the first buildroot build ~40 min more) | The kernel and its card's tree built, then booted on the emulator to the shell from `load_linux` and through both stages from a FAT32 card: the boot's lines, the shell's commands, the card's programs, the text tools, vi, MicroPython, the memory's edge cases, the card's check, `reboot`, vuxlink; and the board's script, `scripts/hw_linux.py`, against the emulator's CLI. Not in `test-sim`: CI's job `linux` runs it beside it (`make linux-sweep` runs it on several builds of one commit) |
+| **Linux on the Board** | `make test-hw-linux LINUX=<dir>` / `test-hw-linux-dist DIST=<dir> LINUX=<dir>` | ~17 min (~9 of them the put) | A `make linux-dist` tree put on the card, booted through both stages (`scripts/hw_linux.py`): the boot's times and memory, the shell's commands, the card's programs and MicroPython, vi, the clock, `linux-put`/`linux-get`/`linux-put-tree`, a paste, `reboot`, and the card's check after a bitstream load cut it off while mounted |
 
 ### Real Hardware Test Suite (16 Automated Checks)
 `scripts/test_hardware.py` needs a FAT32 card in the board (it stays there: the suite sets
@@ -737,6 +852,10 @@ VUX9K/
 ├── zephyr_workspace/               # Zephyr module: the vux9k board, SoC, dts (Apache-2.0, own README)
 │   ├── app/                        # Zephyr Rust demo for the real board (rust_demo staticlib)
 │   └── irq_echo/                   # Zephyr interrupt-driven UART echo (C) for the real board
+├── linux_workspace/                # VUX9K Linux: the kernel's fragment and patches, its device tree, buildroot's external tree
+│   ├── kernel/, dts/               # vux9k_nommu.config and patches/; vux9k.dts
+│   ├── buildroot/                  # vux9k_nommu_defconfig, board/ (busybox, profile, users), package/ (one per program)
+│   └── userland/                   # init, sysmon, vuxctl, fatcheck, vuxlink, memprobe, the card's busyboxes, scripts, MicroPython's variant
 ├── docs/                           # APP_DEVELOPMENT.md (application developers), RELEASING.md, dist-README.md
 │   └── agents/                     # Topic guides for AI agents (indexed by AGENTS.md)
 ├── emu/                            # Rust emulator: core, CLI (vux9k-emu), Python module (vux9k_emu)
@@ -750,8 +869,8 @@ VUX9K/
 ├── scripts/                        # Build/CI plumbing (elf2bin.py, run_riscv_tests.py, test_hardware.py, run_pnr.py, report_sta.py, ...)
 │   ├── riscv_tests/, act4/         # riscv-tests and riscv-arch-test (ACT4) configuration
 │   └── mcy/                        # mutation testing (mcy) driver
-├── tools/                          # End-user CLI: vux_tool.py (v4 files, FAT32 images, RAM boot, install, monitor); 70-vux9k-board.rules (udev, ModemManager)
-├── vendor/                         # bc_clone_rs and psram_controller (git submodules); riscv-tests (fetched on demand by run_riscv_tests.py), MicroPython and bc_clone_py (by make micropython-src), gitignored
+├── tools/                          # End-user CLI: vux_tool.py (v4 files, FAT32 images, RAM boot, install, put-tree, monitor, Linux's linux-put/get/time); 70-vux9k-board.rules (udev, ModemManager)
+├── vendor/                         # bc_clone_rs and psram_controller (git submodules); riscv-tests (fetched on demand by run_riscv_tests.py), MicroPython and bc_clone_py (by make micropython-src), Linux and buildroot (by make linux-src), gitignored
 └── build/                          # Unified build output (gitignored) - every generated artifact lands here
     ├── veryl/                      # veryl build --out-dir output: generated .sv/.map for soc/, soc/cpu/, soc/uart/, sim/
     ├── firmware/                   # firmware.bin/.hex (the first stage), stage2/STAGE2.BIN, apps/ (make apps' v4 files), hw_test/
@@ -762,6 +881,8 @@ VUX9K/
     ├── act4/, eqy/, mcy/           # ACT4 ELFs, make eqy and make mutation work directories
     ├── emu/                        # emulator build (cargo target) and the Python module
     ├── coverage/                   # coverage reports (fw/: firmware lines from the emulator; rust/: host Rust lines)
+    ├── buildroot/, linux/          # make linux-rootfs (the toolchain, busybox, rootfs.cpio, the card's programs); make linux (Image, vux9k.dtb)
+    ├── linux-dist/                 # make linux-dist: the kernel's tree for the card (VUX9K/LINUX/), a release's kernel archive
     ├── dist/                       # make dist: the release tree (docs/APP_DEVELOPMENT.md)
     └── sim/                        # cocotb builds (<sim>[-gls]/<toplevel>/) and per-test run dirs/results
 ```
