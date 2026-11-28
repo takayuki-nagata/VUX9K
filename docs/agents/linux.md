@@ -51,7 +51,7 @@ stage's `linux` does (`fw_common::linux`). Index and the rules that apply everyw
 - `make linux-dist` (`scripts/make_linux_dist.py`) puts the kernel as it goes on the card into
   `build/linux-dist/` (`VUX9K/LINUX/Image` and `vux9k.dtb`, this tree's programs for the card in
   `VUX9K/LINUX/BIN/` ("Userland packages"), MicroPython's modules as `VUX9K/LINUX/PYLIB.TAR`
-  ("MicroPython"), the kernel's `linux.config`, `MANIFEST.json` with
+  ("MicroPython") with its version as `VUX9K/LINUX/PYLIB.VER`, the kernel's `linux.config`, `MANIFEST.json` with
   each card file's size and sha256 and the build's sizes for the memory table, `SHA256SUMS`;
   `sim/emu/test_make_linux_dist.py`). It is not part of
   `make dist`, which needs no Linux build. CI's job `linux` (beside `test`, so the kernel adds
@@ -1127,7 +1127,8 @@ each use** (package `vux9k-bbtools`, `linux_workspace/userland/bbtools/`), in
   512,448 B.
 - **Each exec of MPY takes an order-7 block** (~512 KB: 119 pages, `flthdr -p`'s text, data,
   bss and 24 KB stack, round up to 128). After the boot one or two are free ("Memory budget":
-  `6:4 7:1 8:1`), and the card's reads break them. An exec's block is a private mmap, which
+  `6:4 7:1 8:1`; on the board with patches/0007 and 0008 three, `6:1 7:3 8:1`, 2026-11-25 and
+  2026-11-28), and the card's reads break them. An exec's block is a private mmap, which
   noMMU allocates as a power of two and by default trims (mm/nommu.c, `vm.nr_trim_pages` 1):
   MPY's 119 pages freed the block's other 9 at once, the next allocations (MPY's own file into
   the page cache first) took them, and the block didn't join again when MPY ended (a run of the
@@ -1439,8 +1440,8 @@ each use** (package `vux9k-bbtools`, `linux_workspace/userland/bbtools/`), in
   - `POSIX_TIMERS` off (no `run_posix_cpu_timers` on the tick) would take `setitimer`, which
     init's `alarm` needs; `RANDOMIZE_KSTACK_OFFSET` and `DEBUG_MISC` off changed nothing beyond
     noise. A cheaper tick would need patches to the timekeeping or scheduler core, which this
-    tree doesn't carry (its patches are drivers and small changes to the block and file
-    system layers: "Kernel patches").
+    tree doesn't carry (its patches are drivers, small changes to the block and file system
+    layers, and two to noMMU's mm for exec's blocks: "Kernel patches").
 - **No stack protector, no zeroing of local variables** (`# CONFIG_STACKPROTECTOR is not set`,
   `CONFIG_INIT_STACK_NONE=y` in the fragment, since 2026-11-21): every function of the kernel
   paid for them, the tick's too. The boot -8.5%, an exec of busybox -3.4%, a `dd` -2.6%,
@@ -1459,7 +1460,16 @@ each use** (package `vux9k-bbtools`, `linux_workspace/userland/bbtools/`), in
   functions outside `IDLE`, so its busy share reads high: compare such kernels by a workload's
   cycles.
 
-## Speed (2026-11-01, emulator; 2026-11-11, 2026-11-14, 2026-11-15 and 2026-11-21, the board)
+## Speed (2026-11-01, emulator; 2026-11-11, 2026-11-14, 2026-11-15, 2026-11-21 and 2026-11-28, the board)
+
+v0.5.0's candidate (2026-11-28, the board, b246769's CI tree and v0.4.0's `pack.fs`, one run of
+`make test-hw-linux-dist`, ~17 min in all): the put of the card's files 535 s (the 3,563,056 B
+Image 384 s, ~9.3 KB/s; MPY 50 s), `linux` to `[LINUX]` 14.3 s, `[LINUX]` to the prompt 14.4 s
+(the same after the reboot), the bitstream's load to the prompt 29.4 s; MemFree 3,240 kB of
+MemTotal 5,136 kB, `6:1 7:3 8:1` (the largest block order 8); the 256 KB `dd` 13.4 s,
+bc_clone_py's self-test 25.4 s, MicroPython's first `python -c` 13.5 s; linux-put 707 B/s,
+linux-get 2,485 B/s, linux-put-tree of 3 files 9.3 s and again (nothing sent) 3.8 s; the
+card's check after the cut 86.4 s; both pastes 8 of 8 lines.
 
 Since patch 0005 (2026-11-21, "The SD card"): `[LINUX]` to the prompt 14.4-14.5 s after a
 reboot (28.1 s before, on a card with the clock file, the home and the extracted PYLIB), the
@@ -1484,8 +1494,8 @@ reading each directory's 32 KB cluster ahead, one request a sector (2026-11-21, 
 and 1.8 s; vi's screen 1.0 s. `hw_linux.py`'s `[TIME]` lines give these: each command, each of
 the card's busyboxes' first exec, vi's sessions.
 
-On the board (`make test-hw-linux-dist`, 1c8d685, three runs): the second stage's `linux` to
-its `[LINUX]` line (reading the 3.2 MB Image) 13.1 s, `[LINUX]` to busybox's prompt
+Older baselines, superseded by the lines above: on the board (`make test-hw-linux-dist`,
+1c8d685, three runs): the second stage's `linux` to its `[LINUX]` line (reading the 3.2 MB Image) 13.1 s, `[LINUX]` to busybox's prompt
 11.9-12.5 s, the bitstream's load to that prompt 25.7-26.3 s; `uname -a` 0.7 s, `cat
 /proc/cpuinfo` 0.9 s. The emulator's cycles predict these within a few percent (12.8 s and
 12.0 s). A `put` of the Image takes ~350 s (~9.3 KB/s).

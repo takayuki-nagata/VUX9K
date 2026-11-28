@@ -25,6 +25,7 @@ when their trigger happens.
 | `PY_DIRS` in `.claude/hooks/hooklib.py` | `pyproject.toml`'s ruff `include` | a new Python directory isn't linted after edits | **checked** |
 | `CARGO_DIRS` (`.claude/hooks/hooklib.py`) and the per-crate `cargo check` in `.claude/hooks/stop_check.py` | the Rust crates (`firmware/<member>/`, found by directory, so a new member such as `hello` needs nothing; `emu/`; `linux_workspace/userland/sysmon/`, `fatcheck/` and `vuxlink/`, checked for their bare RV32IM target) and their targets | a new crate outside these, or a moved one, isn't checked on stop | review |
 | `stop_check.py` running `make check-rtl-syntax` and `make lint-rtl` | those Makefile targets | a renamed target fails every stop | **checked** (named in AGENTS.md) |
+| `post_edit.py` (PostToolUse on Edit, Write and MultiEdit: ruff check and mypy on a Python file, `veryl check` on a `.veryl` one) | `is_python` (`PY_DIRS`), the ruff/mypy configuration in `pyproject.toml`, veryl on the PATH | a file the hook should lint isn't, or every edit is blocked by a tool that moved | review |
 | `make check-rtl-syntax` | `SOC_RTL_SRCS`; `soc_rom`'s `$readmemh` being the only file Yosys can't read without `firmware.hex` | a new RTL module outside `SOC_RTL_SRCS` isn't parsed; a second `$readmemh` fails the target | review |
 | `pre_edit.py`'s refused paths (`build/`, `vendor/`, `target/`, root `firmware*.hex`) | where generated and upstream code lives | a dependency developed in place under `vendor/` (e.g. a Veryl path dependency) can't be edited; new generated output elsewhere isn't protected | review |
 | `NOISE` in `hooklib.py` | the output format of veryl and Icarus | new progress lines push errors out of the clipped hook output; changed ones let noise through | review |
@@ -53,8 +54,10 @@ when their trigger happens.
     the guides' `paths:`.
   - A new loader stage or image format: the `stage1-change` skill's budgets and version
     numbers.
-  - RV32M in the CPU: the firmware crates' `.cargo/config.toml` targets, zephyr.md's
-    libgcc multilib trap, isa-tests.md and sync-points.md's CSR row (`misa`).
+  - A new ISA extension in the CPU (as RV32M and RV32A were): the firmware crates'
+    `.cargo/config.toml` targets, the userland's Rust target (`linux_workspace/userland/*/`,
+    CI's one bare RV32IM target), zephyr.md's libgcc multilib trap, isa-tests.md and
+    sync-points.md's CSR row (`misa`).
 - **When a hook misfires** (blocks correct work, misses a mistake, or makes stops slow):
   fix the hook, not the work around it.
 
