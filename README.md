@@ -27,15 +27,15 @@ The board runs **VUX9K Linux**, a small distribution of its own on a noMMU Linux
 kernel with eight small patches of this tree and a userland built with buildroot 2026.08.1
 (`linux_workspace/`). It makes the Tang Nano 9K a standalone computer, used over its serial port
 from a terminal (`vux_tool.py monitor`). The second stage boots it from the card (`linux` at
-`s2> `), and the kernel then has all 8 MB of the PSRAM. The shell's start (the version is the
-build's `git describe`, here a commit's: CI builds a release's kernel before its tag):
+`s2> `), and the kernel then has all 8 MB of the PSRAM:
 
-```
-VUX9K Linux b246769 (noMMU RV32IMA, 8 MB)
-The card is /mnt/sd, its programs in /mnt/sd/VUX9K/LINUX/BIN (vi, grep, awk, tar, ...)
-Try: vuxhelp, python, ledctl, meminfo, root, reboot
-dev@vux9k:~$
-```
+![VUX9K Linux on the board: the second stage's linux, the kernel's boot, then a Python script written in vi and run](docs/images/vux9k-linux.svg)
+
+*Recorded on the board over its serial port (2026-11-28, b246769's kernel): the second stage's
+`linux`, the kernel's boot to the shell, then a script written in vi on the board and run with
+MicroPython. Pauses longer than 0.8 s are cut to 0.8 s (the load, the boot's waits, the first
+runs of vi and MicroPython from the card), so the 29 s from `linux` to the prompt take ~12 s
+here. The banner's version is the build's `git describe`, a commit for CI's kernels.*
 
 - **A user and a home on the card**: the shell logs in by itself as `dev`, in `/mnt/sd/home/dev`,
   which Linux creates at the first boot; `root` runs a command as root. `reboot`, `halt` and
