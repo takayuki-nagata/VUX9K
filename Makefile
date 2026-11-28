@@ -1075,7 +1075,7 @@ test-hw-irq-echo-dist:
 # The noMMU Linux kernel on the board (scripts/hw_linux.py): make linux-dist's tree (LINUX=, e.g.
 # CI's vux9k-linux-<sha>) put on the card in \VUX9K\LINUX\ and booted by the second stage to
 # busybox's shell, timed from the bitstream's load into SRAM; the bitstream is loaded again at
-# the end. HW_LINUX_FLAGS=--keep-card boots the files already on the card (the put takes ~6 min)
+# the end. HW_LINUX_FLAGS=--keep-card boots the files already on the card (the put of the whole tree takes ~9 min)
 LINUX = $(LINUX_DIST)
 test-hw-linux:
 	$(PYTHON) scripts/hw_linux.py --linux $(LINUX) --loader $(OPENFPGALOADER) $(HW_LINUX_FLAGS)

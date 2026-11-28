@@ -5,7 +5,8 @@
 """
 The noMMU Linux kernel (make linux-dist, or CI's vux9k-linux-<sha>) booted on the board to
 busybox's shell, timed from the bitstream's load: its Image and vux9k.dtb put on the card as
-\\VUX9K\\LINUX\\Image and vux9k.dtb, its programs for the card in \\VUX9K\\LINUX\\BIN\\,
+\\VUX9K\\LINUX\\Image and vux9k.dtb, its programs for the card in \\VUX9K\\LINUX\\BIN\\
+and MicroPython's modules as PYLIB.TAR and PYLIB.VER (every card file of its MANIFEST.json),
 through the second stage (`put`, the files left there; --keep-card uses those already there),
 then pack.fs loaded into the FPGA's SRAM, the first stage booting the card's second stage by
 itself, whose `linux` loads both files and starts the kernel. The console must show
@@ -16,9 +17,10 @@ its modules extracted at the boot, and its REPL); right after the boot the
 shell's builtins read /proc/meminfo and /proc/buddyinfo, and [MEM] lines give linux_checks'
 memory table. Then vi is driven by linux_checks.VI_SESSIONS' keys and cat shows what each
 session left, on the board a file goes into the home and back with vux_tool's linux-put and
-linux-get (vuxlink; [TIME] lines with their speed), the card is cleaned up and unmounted (the
-shell in / then, the umount as root), then a paste at the shell is sent in
-one write and as vux_tool.py's monitor paces it: [PASTE] lines give how many of its lines came
+linux-get (vuxlink; [TIME] lines with their speed) and a small tree into it with
+linux-put-tree, twice (the second time nothing is sent: vuxlink's sums match), the card is
+cleaned up and unmounted (the shell in / then, the umount as root), then a paste at the shell
+is sent in one write and as vux_tool.py's monitor paces it: [PASTE] lines give how many of its lines came
 through (the paced one must pass them all). Last `reboot`: init's and the kernel's lines, the
 soft reset's first stage booting the second, whose `linux` boots the kernel again to the
 shell's prompt (linux_checks.REBOOT_LINES). The card is unmounted already then, so init's own
@@ -34,8 +36,8 @@ failed before (not openFPGALoader --reset, which loads the flash's bitstream). [
 give the wall-clock seconds: the put, the load to the second stage's prompt, `linux` to its
 [LINUX] line (reading the card), [LINUX] to the shell's prompt (the kernel's boot), the
 bitstream's load to that prompt, each command, each of the card's busyboxes' first exec (its
-first command), vi's sessions, and the reboot to the second stage's prompt and the second
-boot, and the cut's: the check (linux_checks.CARD_CHECKING to its outcome's line) and the boot.
+first command), vi's sessions, the link's puts and gets, and the reboot to the second stage's
+prompt and the second boot, and the cut's: the check (linux_checks.CARD_CHECKING to its outcome's line) and the boot.
 With --dist the bitstream comes from a `make dist` tree. Against the emulator (--port
 socket://...) there is no bitstream to load: the times start when the port opens. Needs a card
 with the second stage on it (as make test-hw leaves it); the card stays in the board.

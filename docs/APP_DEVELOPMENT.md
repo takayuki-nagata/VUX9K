@@ -3,7 +3,10 @@
 This guide is for writing applications that run on a Tang Nano 9K with the VUX9K
 bitstream: RV32IM applications on Zephyr (in C or Rust) and Hack applications in C. It
 follows the usual path: put the bitstream and a demo on the board, build your own
-application, test it on the emulator, then run it on the board.
+application, test it on the emulator, then run it on the board. The board also runs VUX9K
+Linux, a noMMU Linux distribution of its own, whose kernel and card programs a release attaches
+beside this archive (`vux9k-<tag>-kernel.tar.gz`; section 2, and the README's "Linux on the
+board").
 
 Everything referred to here is in the release archive (`vux9k-<version>-linux-x86_64.tar.gz`);
 paths are relative to its top directory. `MANIFEST.json` there names the commit it was
@@ -91,13 +94,15 @@ a release attaches it as `vux9k-<tag>-kernel.tar.gz`: copy its `VUX9K/LINUX/` to
 card's partition on `/mnt/sd` (read and write; sync or umount before power goes) and runs
 programs from `/mnt/sd/VUX9K/LINUX/BIN/`, which is on the shell's `PATH`. The SoC has no
 real-time clock: `vux_tool.py linux-time`, at the shell's prompt, sets Linux's clock and time
-zone from the host's, and the card keeps them across boots (README, "The second stage's prompt"). On the board the second stage reads the 3.7 MB Image in ~15 s and
-the kernel reaches busybox's shell ~13 s later.
+zone from the host's, and the card keeps them across boots (README, "Linux on the board", which
+describes the rest: the user `dev` and its home on the card, the tools, MicroPython, the card's
+check). On the board the second stage reads the ~3.6 MB Image in 14.3 s and the kernel
+reaches the shell's prompt 14.4 s later.
 The board's six LEDs are the kernel's LED class: `/sys/class/leds/led0` (the kernel's
 `heartbeat` trigger, faster under load), `led1`-`led4`, the bar of `sysmon`, a system monitor
 (Rust) that init starts at boot, and `led5` (`mmc0`: the card's accesses). The bar shows the CPU's
 use in quarters, and with the button S2 the memory in use and then the 1-minute load
-(`sysmon -m cpu|mem|load -i MS -v`; `kill` it to free its LEDs). Any LED takes another trigger
+(`sysmon -m cpu|mem|load -i MS -v`; init's runs as root: `ledctl off` stops it and frees its LEDs). Any LED takes another trigger
 (`echo timer > /sys/class/leds/led0/trigger`, `none`) or a value (`echo 1 > .../brightness`).
 `sd/VUX9K/APPS/` holds the demos as v4 files for the card; copy the directory to
 `\VUX9K\APPS\` (or `put` them there; `put` needs the directory, which `mkdir` makes, at the
@@ -118,6 +123,24 @@ python3 tools/vux_tool.py run-app VUX9K/APPS/HELLO.BIN
 | `HACK.BIN` | the Hack C demo | Hack's segments in the PSRAM, in Hack mode; at its end it soft-resets back to the first stage |
 
 `demos/` holds the Zephyr and Hack demos' raw images for the emulator (section 4).
+
+**Upgrading from v0.4.x.** The bitstream is v0.4.0's (the same `pack.fs`, the first stage v4
+in it): leave the flash as it is. The card's format and the v4 files are unchanged, and
+v0.4.x's applications run as they are. The second stage is v14 (v0.4.x
+had v12): it adds `crc`, with which `put-tree` skips the files the card already has the same
+(with an older one it sends every file). Linux is new in most of what it does: the kernel's
+tree now brings the card's programs (`VUX9K/LINUX/BIN/`), MicroPython's modules (`PYLIB.TAR`)
+and a user, `dev`, whose home Linux creates on the card at the first boot (`\home\dev\`).
+v0.4.x's Linux had no card: its shell was root's, in the initramfs, so nothing on the card
+comes from it but its `Image` and `vux9k.dtb`, which the new tree replaces. Install the second
+stage, then unpack the kernel's archive beside this tree's directory and put its card tree:
+
+```sh
+python3 tools/vux_tool.py install-stage2 sd/VUX9K/STAGE2.BIN      # the old one becomes STAGE2.OLD
+tar -xzf ../vux9k-<tag>-kernel.tar.gz -C ..
+python3 tools/vux_tool.py put-tree ../vux9k-<tag>-kernel/VUX9K VUX9K # the Image, the device tree, BIN/, PYLIB.*
+python3 tools/vux_tool.py linux                                   # then monitor for its console
+```
 
 **Upgrading from v0.3.x.** This release's CPU has the M extension (RV32IM), and its second
 stage and applications use it; v0.3.x's CPU traps those instructions. Its timer moved too:
@@ -156,7 +179,8 @@ refuses ("not a VUX9 v4 file"). Rebuild them for the PSRAM (section 3).
 
 ## 3. Building an application
 
-The CPU is RV32IM with Zicsr and Zifencei, machine mode only, at 18 MHz, with a 16 KB boot
+The CPU is RV32IMA with Zicsr and Zifencei, machine and user modes (applications run in
+machine mode, Linux's processes in user mode), at 18 MHz, with a 16 KB boot
 ROM (the first stage, read-only) and 8 MB of PSRAM, its only RAM. The Zephyr board `vux9k`
 links applications into the PSRAM: the image runs in place from `0x8000_0000` (4 MB, where
 the second stage's `run` loads it), its RAM is the 3 MB from `0x8040_0000`. In the PSRAM, a
@@ -424,7 +448,9 @@ but its status register at `0x04` is TXFULL now (bit 1, `tx_full`, reads 0: a pr
 on it sends into a full FIFO and loses bytes) and `rx_empty` moved to `0x08`, so v0.3.x's second
 stage and applications that use the UART must be rebuilt (the first stage refuses second stages
 before v10). The receive interrupt needs EV_ENABLE's RX bit now. Hack's `0x6001`-`0x6003` are
-TXFULL, RXEMPTY and EV_STATUS.
+TXFULL, RXEMPTY and EV_STATUS. v0.5.0 keeps v0.4.0's hardware (the same bitstream) and its
+applications and cards working; it is a minor release for what it adds: Linux as a distribution
+of its own ("Upgrading from v0.4.x", section 2).
 
 A later hardware revision makes no such promise. Its memory map, registers, file format,
 SD card layout and loaders may all change, and its release says how to rebuild and

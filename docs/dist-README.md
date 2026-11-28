@@ -1,7 +1,9 @@
 # VUX9K release
 
-The VUX9K dual-ISA (RV32IM and Hack) SoC for the Sipeed Tang Nano 9K: the bitstream, the
-tools to put applications on the board, the Zephyr board support, and the emulator.
+The VUX9K dual-ISA (RV32IMA and Hack) SoC for the Sipeed Tang Nano 9K: the bitstream, the
+tools to put applications on the board, the Zephyr board support, and the emulator. The
+board's Linux, VUX9K Linux, is in the release's other archive, `vux9k-<tag>-kernel.tar.gz`
+(below).
 `MANIFEST.json` names the source commit and the tool versions; `SHA256SUMS` lists the
 files' hashes. Source: https://github.com/takayuki-nagata/VUX9K
 
@@ -40,7 +42,20 @@ python3 tools/vux_tool.py run-app VUX9K/APPS/HELLO.BIN
 python3 tools/vux_tool.py put-tree sd     # or all of sd/ at once (the files the card has the same, and empty ones, are skipped)
 ```
 
-Upgrading a board from v0.3.x: write this `bitstream/pack.fs` to the flash first
+Linux: unpack `vux9k-<tag>-kernel.tar.gz` beside this tree, put its card tree on the card, then
+boot it from the second stage and open its console. The shell logs in as `dev`, in a home on
+the card that Linux creates at the first boot (the repository's README, "Linux on the board",
+tells the rest):
+
+```sh
+python3 tools/vux_tool.py put-tree ../vux9k-<tag>-kernel/VUX9K VUX9K   # the kernel, its programs, MicroPython's modules
+python3 tools/vux_tool.py linux            # the second stage's linux
+python3 tools/vux_tool.py monitor          # dev@vux9k:~$ (Ctrl+] q leaves it)
+python3 tools/vux_tool.py linux-time       # at the prompt: the host's clock and time zone
+```
+
+Upgrading a board from v0.4.x: the bitstream is the same; install this second stage and put the
+kernel's tree as above. From v0.3.x: write this `bitstream/pack.fs` to the flash first
 (`openFPGALoader -b tangnano9k -f bitstream/pack.fs`), then install the second stage and put
 the applications as above. The second stage and the applications use RV32M, which v0.3.x's
 bitstream doesn't have: on it, the second stage says so and stops. From v0.2.x, also

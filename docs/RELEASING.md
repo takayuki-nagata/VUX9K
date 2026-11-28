@@ -61,10 +61,19 @@ second stage (run `test-hw-dist` first). The card half is the emulator's
 its applications as they are before taking the candidate's second stage and applications.
 After the release, `PREV_RELEASE` and `PREV_SHA256` follow it.
 
-`test-hw-linux-dist` puts the candidate's kernel on the card (`\VUX9K\LINUX\`, ~6 min for the
-Image; `HW_LINUX_FLAGS=--keep-card` when the card already holds this very kernel), loads the
-candidate's `pack.fs` and boots the kernel through both stages to busybox's shell (~26 s), runs a
-few commands and loads `pack.fs` again.
+`test-hw-linux-dist` puts the candidate's kernel tree on the card (`\VUX9K\LINUX\`: the Image,
+the device tree, `BIN\` and `PYLIB.*`, ~9 min the first time (the Image ~6.5 min); `HW_LINUX_FLAGS=--keep-card` when the card
+already holds this very tree), loads the candidate's `pack.fs` and boots the kernel through both
+stages to the shell's prompt (29.4 s from the load; the console must show the tree's own
+`Linux version` line). There it records the memory table (`[MEM]`), runs the boot's commands
+of `sim/integration/linux_checks.py` (the system, the user and its home, the card's programs
+and text tools, MicroPython with its self-test and REPL, the LEDs and sysmon, pipes, the sample
+scripts: 88 commands, each with a `[TIME]` line), sets the clock with `linux-time`,
+drives vi, moves files with `linux-put`, `linux-get` and `linux-put-tree`, unmounts the card,
+pastes back to back and paced (`[PASTE]`; the paced paste must come through whole), `reboot`s
+through the stages to a second boot (the clock carried over), then loads `pack.fs` while Linux
+has the card mounted and boots again, where init must check the card (clean or repaired) before
+it mounts it, and last loads `pack.fs` again: ~17 min (~9 of them the put) in all.
 
 ## 3. Tag
 
